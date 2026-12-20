@@ -32,9 +32,24 @@ OBJECTIVE_CANDIDATE_FILES: tuple[str, ...] = (
     "README.md",
 )
 
+PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
+
 _CHECKBOX_UNCHECKED = re.compile(r"^\s*[-*]\s+\[\s\]\s+(.+)$")
 _CHECKBOX_CHECKED = re.compile(r"^\s*[-*]\s+\[[xX]\]\s+(.+)$")
-_PATH_REF = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js|ts|tsx|jsx|json|md|html|css|kt|kts|yaml|yml|png|jpg|webp|svg))`")
+_PATH_REF = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js|ts|tsx|jsx|json|md|html|css|kt|kts|yaml|yml|png|jpg|webp|svg|mp4|webm))`")
+_CLS_METRIC = re.compile(r"(?i)\bCLS\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)")
+_CONTRAST_METRIC = re.compile(r"(?i)\bcontrast\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*:\s*1")
+_CLAIM_CONTEXT = re.compile(r"(?i)\b(?:exist(?:s)?|verified|present|saved|captured|generated|included|attached|complete(?:d)?|passed|proof|artifact|screenshot|report)\b")
+
+
+def _load_profile_raw(profile_id: str) -> dict[str, Any]:
+    path = PROFILES_DIR / f"{profile_id}.json"
+    if path.is_file():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+    return {}
 
 
 def _run_git(repo_path: Path, args: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
@@ -92,11 +107,17 @@ def load_project_objective(
     allowed_paths: list[str] | None = None,
 ) -> ProjectObjective:
     root = Path(repo_path).resolve()
-    candidates = list(OBJECTIVE_CANDIDATE_FILES)
-    if extra_objective_files:
-        for f in extra_objective_files:
-            if f not in candidates:
-                candidates.insert(0, f)
+    profile_data = _load_profile_raw(profile_id)
+    candidates: list[str] = []
+    for f in (extra_objective_files or []):
+        if f not in candidates:
+            candidates.append(f)
+    for f in profile_data.get("objective_files", []):
+        if isinstance(f, str) and "*" not in f and f not in candidates:
+            candidates.append(f)
+    for f in OBJECTIVE_CANDIDATE_FILES:
+        if f not in candidates:
+            candidates.append(f)
 
     found_files: list[str] = []
     criteria: list[str] = []
@@ -153,19 +174,31 @@ def load_project_objective(
 
 
 def verify_claims(repo_path: str | Path, objective: ProjectObjective) -> list[ClaimVerificationResult]:
-    """Deterministically verify file references, manifest integrity, and checklist completion claims."""
+    """Deterministically verify file references, manifest integrity, visual metrics, and checklist claims."""
     root = Path(repo_path).resolve()
+    profile_data = _load_profile_raw(objective.profile_id)
     results: list[ClaimVerificationResult] = []
     idx = 0
 
-    # 1. Check referenced files in PROJECT_STATUS / TEST_RESULTS / OWNER_APPROVAL_CHECKLIST / HANDOFF / AGENTS.
-    claim_sources = [
-        f for f in ("PROJECT_STATUS.md", "TEST_RESULTS.md", "OWNER_APPROVAL_CHECKLIST.md", "QA_ACCEPTANCE_CRITERIA.md", "HANDOFF.md")
-        if (root / f).is_file()
+    # 1. Build claim source list from defaults + profile evidence_files (no hardcoded blind spots).
+    default_claim_sources = [
+        "PROJECT_STATUS.md",
+        "TEST_RESULTS.md",
+        "OWNER_APPROVAL_CHECKLIST.md",
+        "QA_ACCEPTANCE_CRITERIA.md",
+        "HANDOFF.md",
+        "ACCESSIBILITY_REPORT.md",
+        "PERFORMANCE_REPORT.md",
+        "SCREEN_VISUAL_RECHECK.md",
     ]
+    claim_sources: list[str] = []
+    for rel in [*default_claim_sources, *profile_data.get("evidence_files", [])]:
+        if isinstance(rel, str) and "*" not in rel and rel not in claim_sources and (root / rel).is_file():
+            claim_sources.append(rel)
+
     seen_refs: set[str] = set()
     for rel in claim_sources:
-        text = (root / rel).read_text(encoding="utf-8", errors="replace")[:30000]
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")[:35000]
         # Verify unchecked mandatory checkboxes.
         unchecked = [m.group(1).strip() for line in text.splitlines() if (m := _CHECKBOX_UNCHECKED.match(line))]
         if unchecked:
@@ -180,40 +213,78 @@ def verify_claims(repo_path: str | Path, objective: ProjectObjective) -> list[Cl
                     evidence=f"First unchecked: {unchecked[0][:140]}",
                 )
             )
-        # Verify referenced local file paths exist when formatted like paths (contain '/' or known root filename).
-        for ref in _PATH_REF.findall(text):
-            if ref.startswith("http") or ref.startswith("/") or "*" in ref or "<" in ref:
-                continue
-            if ref in seen_refs:
-                continue
-            seen_refs.add(ref)
-            if len(seen_refs) > 25:
-                break
-            target = root / ref
-            if target.exists():
-                idx += 1
-                results.append(
-                    ClaimVerificationResult(
-                        claim_id=f"CLM-{idx:03d}",
-                        source_file=rel,
-                        claim_text=f"Referenced artifact exists: {ref}",
-                        verified=True,
-                        status="VERIFIED",
-                        evidence=f"Found at {ref}",
+
+        # Deterministic visual/accessibility metric checks (CLS > 0.1, contrast < 4.5:1).
+        if rel in {"ACCESSIBILITY_REPORT.md", "PERFORMANCE_REPORT.md", "SCREEN_VISUAL_RECHECK.md"}:
+            for m_cls in _CLS_METRIC.finditer(text):
+                val = float(m_cls.group(1))
+                if val > 0.1:
+                    idx += 1
+                    results.append(
+                        ClaimVerificationResult(
+                            claim_id=f"CLM-{idx:03d}",
+                            source_file=rel,
+                            claim_text=f"VISUAL_DEFECT: CLS {val} exceeds 0.1 threshold in {rel}",
+                            verified=False,
+                            status="VISUAL_REFUTED",
+                            evidence=f"Observed CLS={val} (max allowed 0.10)",
+                        )
                     )
-                )
-            elif "/" in ref and not ref.startswith(("docs/evidence/B02", "docs/evidence/B03", "docs/evidence/B04")):
-                idx += 1
-                results.append(
-                    ClaimVerificationResult(
-                        claim_id=f"CLM-{idx:03d}",
-                        source_file=rel,
-                        claim_text=f"Referenced artifact exists: {ref}",
-                        verified=False,
-                        status="REFUTED",
-                        evidence=f"Missing path on disk: {ref}",
+            for m_con in _CONTRAST_METRIC.finditer(text):
+                val = float(m_con.group(1))
+                if val < 4.5:
+                    idx += 1
+                    results.append(
+                        ClaimVerificationResult(
+                            claim_id=f"CLM-{idx:03d}",
+                            source_file=rel,
+                            claim_text=f"VISUAL_DEFECT: Contrast ratio {val}:1 below 4.5:1 WCAG AA threshold in {rel}",
+                            verified=False,
+                            status="VISUAL_REFUTED",
+                            evidence=f"Observed contrast={val}:1 (min required 4.5:1)",
+                        )
                     )
-                )
+
+        # Verify referenced local file paths (both nested paths AND root-level files in completion/evidence context).
+        for line in text.splitlines():
+            line_has_claim = bool(_CLAIM_CONTEXT.search(line))
+            for ref in _PATH_REF.findall(line):
+                if ref.startswith("http") or ref.startswith("/") or "*" in ref or "<" in ref:
+                    continue
+                if ref in seen_refs:
+                    continue
+                # Skip unrelated prose references to root filenames unless line asserts artifact/claim existence.
+                if "/" not in ref and not line_has_claim:
+                    continue
+                seen_refs.add(ref)
+                if len(seen_refs) > 40:
+                    break
+                target = root / ref
+                if target.exists():
+                    idx += 1
+                    results.append(
+                        ClaimVerificationResult(
+                            claim_id=f"CLM-{idx:03d}",
+                            source_file=rel,
+                            claim_text=f"Referenced artifact exists: {ref}",
+                            verified=True,
+                            status="VERIFIED",
+                            evidence=f"Found at {ref}",
+                        )
+                    )
+                else:
+                    is_visual = ref.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp4", ".webm"))
+                    idx += 1
+                    results.append(
+                        ClaimVerificationResult(
+                            claim_id=f"CLM-{idx:03d}",
+                            source_file=rel,
+                            claim_text=f"Referenced {'visual ' if is_visual else ''}artifact exists: {ref}",
+                            verified=False,
+                            status="VISUAL_REFUTED" if is_visual else "REFUTED",
+                            evidence=f"Missing path on disk: {ref}",
+                        )
+                    )
 
     # 2. Check JSON manifests for validity.
     for json_name in ("ASSET_MANIFEST.json", "docs/build-scope.json", "booking.config.json", "package.json"):

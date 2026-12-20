@@ -25,6 +25,7 @@ from .models import (
     SupervisorState,
     TaskOutcomeStatus,
     VerificationReceipt,
+    compute_work_order_payload_sha256,
     utc_now_iso,
 )
 from .security import PolicyGuard
@@ -273,9 +274,20 @@ class SupervisorRuntime:
         if not record.work_order:
             raise ValueError("No work order attached to run.")
         wo = record.work_order
-        expected_sha = wo["payload_sha256"]
-        bound_sha = payload_sha256 or expected_sha
-        if bound_sha != expected_sha:
+        recomputed_sha = compute_work_order_payload_sha256(wo)
+        expected_sha = wo.get("payload_sha256", "")
+        if not expected_sha or recomputed_sha != expected_sha:
+            record.blocked_unauthorized_actions += 1
+            self.store.record_audit(
+                run_id,
+                "APPROVAL_TAMPERED_WORK_ORDER",
+                approver_id,
+                {"claimed": expected_sha, "recomputed": recomputed_sha},
+            )
+            self.store.save_run(record, emit_event=None)
+            raise ValueError("Work order payload integrity check failed before approval.")
+        bound_sha = payload_sha256 or recomputed_sha
+        if bound_sha != recomputed_sha:
             record.blocked_unauthorized_actions += 1
             self.store.record_audit(
                 run_id,

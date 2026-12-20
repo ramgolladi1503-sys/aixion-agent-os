@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+orchestration/supervisor.sqlite3*
+orchestration/supervisor_runs/
+orchestration/supervisor_outbox/
+orchestration/state_store/TASK-*.json
+orchestration/state_store/TASK-*.json.lock

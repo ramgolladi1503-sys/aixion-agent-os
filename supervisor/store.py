@@ -271,9 +271,19 @@ class SupervisorStore:
             ).fetchone()
             if latest_ckpt is None:
                 raise CheckpointCorruptionError(f"No checkpoints recorded for run {run_id}")
-            ckpt_data = json.loads(latest_ckpt["payload_json"])
-            if sha256_json(ckpt_data) != latest_ckpt["payload_sha256"]:
+            try:
+                ckpt_data = json.loads(latest_ckpt["payload_json"])
+            except json.JSONDecodeError as exc:
+                raise CheckpointCorruptionError(
+                    f"Malformed JSON in latest checkpoint for {run_id} seq={latest_ckpt['seq']}: {exc}"
+                ) from exc
+            ckpt_sha = sha256_json(ckpt_data)
+            if ckpt_sha != latest_ckpt["payload_sha256"]:
                 raise CheckpointCorruptionError(f"Latest checkpoint checksum mismatch for {run_id} seq={latest_ckpt['seq']}")
+            if row["record_sha256"] != latest_ckpt["payload_sha256"]:
+                raise CheckpointCorruptionError(
+                    f"Run record hash does not match latest checkpoint hash for {run_id}"
+                )
 
         return SupervisorRunRecord(
             run_id=data["run_id"],
@@ -361,6 +371,14 @@ class SupervisorStore:
             reason=row["reason"],
             decided_at=row["decided_at"],
         )
+
+    def get_stored_work_order_sha(self, work_order_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_sha256 FROM work_orders WHERE work_order_id = ?",
+                (work_order_id,),
+            ).fetchone()
+        return row["payload_sha256"] if row is not None else None
 
     def get_existing_dispatch(self, idempotency_key: str) -> DispatchReceipt | None:
         with self._connect() as conn:

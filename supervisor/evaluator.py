@@ -149,18 +149,21 @@ def evaluate_project_state(
             "Verify repository path and Git checkpoint integrity.",
         )
 
-    # 4. Scope drift check against objective.allowed_paths
-    if objective.allowed_paths and checkpoint.changed_files_vs_base:
-        # Ignore docs/evidence/ appended records when checking scope drift.
+    # 4. Scope drift check against objective.allowed_paths (both committed AND uncommitted dirty files).
+    if objective.allowed_paths:
+        inspected_paths = list(dict.fromkeys([
+            *checkpoint.changed_files_vs_base,
+            *checkpoint.dirty_files,
+        ]))
         out_of_scope = [
-            f for f in checkpoint.changed_files_vs_base
+            f for f in inspected_paths
             if not f.startswith("docs/evidence/") and not _path_in_allowed(f, objective.allowed_paths)
         ]
         if out_of_scope:
             add_finding(
                 FailureClass.SCOPE_DRIFT,
                 "HIGH",
-                f"{len(out_of_scope)} changed file(s) fall outside authorized scope",
+                f"{len(out_of_scope)} changed/dirty file(s) fall outside authorized scope",
                 f"Out-of-scope: {out_of_scope[:10]} (allowed: {objective.allowed_paths})",
                 f"{checkpoint.branch}@{checkpoint.head_sha[:8]}",
                 "Revert unrelated changes or submit an explicit owner-reviewed scope governance change.",
@@ -179,9 +182,18 @@ def evaluate_project_state(
                 f"Diagnose and fix failure in '{chk.name}' and re-run to obtain exit code 0.",
             )
 
-    # 6. Refuted / unverified claims
+    # 6. Refuted / visual-refuted / unverified claims
     for clm in claims:
-        if clm.status == "REFUTED":
+        if clm.status == "VISUAL_REFUTED":
+            add_finding(
+                FailureClass.VISUAL_DEFECT,
+                "HIGH",
+                f"Visual/accessibility defect in {clm.source_file}: {clm.claim_text[:95]}",
+                clm.evidence,
+                clm.source_file,
+                "Fix the visual/contrast/layout defect or capture verified visual evidence before acceptance.",
+            )
+        elif clm.status == "REFUTED":
             add_finding(
                 FailureClass.FALSE_COMPLETION_CLAIM,
                 "HIGH",
@@ -239,7 +251,8 @@ def evaluate_project_state(
         claims_summary={
             "total": len(claims),
             "verified": sum(1 for c in claims if c.status == "VERIFIED"),
-            "refuted": sum(1 for c in claims if c.status == "REFUTED"),
+            "refuted": sum(1 for c in claims if c.status in {"REFUTED", "VISUAL_REFUTED"}),
+            "visual_refuted": sum(1 for c in claims if c.status == "VISUAL_REFUTED"),
             "unverified": sum(1 for c in claims if c.status == "UNVERIFIED"),
         },
         verdict=verdict,

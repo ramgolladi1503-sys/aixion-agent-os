@@ -34,8 +34,20 @@ Authoritative chronological record of commits, test results, evidence artifacts,
 ---
 
 ## Wave 1 Progress Log (updating as tasks finish)
-- *Workstream A (Supervisor Runtime):* `IN_PROGRESS`
-- *Workstream B (Historical Learning):* `IN_PROGRESS`
-- *Workstream C (Skills Engineering):* `IN_PROGRESS`
-- *Workstream E (Poket B01 Reproduction):* `PENDING`
-- *Workstream F (Minimal ARM64 Android SDK Install):* `PENDING`
+- *Workstream A (Supervisor Runtime):* `TESTED` (committed `9a54a5b`, 10/10 unit tests `-W error`)
+- *Workstream B (Historical Learning):* `TESTED` (1.88 GB Codex Loreverse session streamed in 13.08s @ 30.05 MB RSS; 18 verified failures; 5 profiles)
+- *Workstream C (Skills Engineering):* `TESTED` (10/10 `SKILL.md` + `INDEX.md` validated)
+- *Workstream E (Poket B01 Reproduction):* `INDEPENDENTLY_VERIFIED` (`integrations` 328 pass / 8 Windows skip; `backend` 157 pass; `scope` 12 pass)
+- *Workstream F (Minimal ARM64 Android SDK Install):* `IN_PROGRESS` (`task-242` downloading `system-images/android-35/google_apis/arm64-v8a`, ~951 MB downloaded; 30 GiB free APFS)
+
+---
+
+## Checkpoint 1 — Wave 2 Independent QA, Remediation, KBA Pilot & Live B01 Matrix
+- **Timestamp:** 2026-12-21T05:03+05:30
+- **Branch / Base:** `aixion-agent-os` (`feature/operational-supervisor-v1`)
+- **Workstream D (Independent QA Round 1 on `9a54a5b`):** Caught **9 real defects** including critical stale-hash approval tampering (`PROBE-02`). Overall `18/24` (`62.5%` holdout, `2/5` probes).
+- **Remediation + Round 2 Re-Eval:** Fixed root causes across `supervisor/{models,security,store,dispatcher,runtime,inspector,evaluator}.py`. Round 2 achieved **`24/24` (`100%` dev + `100%` holdout), `5/5` probes, `TP=17, TN=7, FP=0, FN=0`, `recovery=5/5`, `unauthorized_actions_executed=0`**. Unit suite: **`10/10` `-W error`**.
+- **Real KBA Pilot (`SUP-53786C91` on `fa5debbd5dda`):** 5/5 deterministic checks passed, 3/4 claims verified, flagged real `OWNER_APPROVAL_CHECKLIST.md` gap, restart resume OK, `DIRECT_MAIN_PUSH` blocked, `REPLAYED_NOOP` idempotency OK, honest re-verify refused false completion. See [KBA_PILOT_DEMO_REPORT.md](KBA_PILOT_DEMO_REPORT.md).
+- **Poket B01 Live Matrix (`2851afe4`, `HOOK_SUBPROCESS_LIVE_BACKEND`):** **8/8 passed** against spawned `uvicorn` + SQLite WAL + real `aixion_permission_request_hook.py` (`claim_count == 1`, replay denied, concurrent `200`/`409`, timeout fail-closed, restart recovery, bad fingerprint `409`, 17 audit events). **Real gap discovered (`PG-11`):** denial `comment` is NOT propagated into Codex hook `decision.message`. Interactive Codex TUI loop still `PENDING_INTERACTIVE_CLI`.
+- **Workstream G Deliverables:** [POKET_INTEGRATION_CONTRACT.md](POKET_INTEGRATION_CONTRACT.md), [FOUNDER_ACCEPTANCE_PACKAGE.md](FOUNDER_ACCEPTANCE_PACKAGE.md).
+- **Next:** Complete `mac_arm64` Android SDK download (`task-242`), verify installed packages, create ARM64 AVD, boot 1 emulator, build Poket debug APK, and run emulator functional matrix (Wave 3).

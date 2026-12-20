@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-from .models import DispatchReceipt, sha256_json
+from .models import DispatchReceipt, compute_work_order_payload_sha256, sha256_json
 from .security import PolicyGuard
 from .store import SupervisorStore
 
@@ -102,9 +102,28 @@ class Dispatcher:
 
     def dispatch(self, run_id: str, work_order: dict[str, Any]) -> DispatchReceipt:
         wo_id = work_order["work_order_id"]
-        payload_sha = work_order["payload_sha256"]
+        claimed_sha = work_order.get("payload_sha256", "")
+        recomputed_sha = compute_work_order_payload_sha256(work_order)
+        stored_sha = self.store.get_stored_work_order_sha(wo_id)
 
-        # 1. Verify bound human approval exists for exact (run_id, work_order_id, payload_sha256).
+        # 0. Recompute canonical hash over immutable work-order payload fields to reject stale-hash tampering.
+        if not claimed_sha or recomputed_sha != claimed_sha or (stored_sha is not None and stored_sha != recomputed_sha):
+            self.store.record_audit(
+                run_id,
+                "DISPATCH_DENIED_TAMPERED_PAYLOAD",
+                "dispatcher",
+                {
+                    "work_order_id": wo_id,
+                    "claimed_sha256": claimed_sha,
+                    "recomputed_sha256": recomputed_sha,
+                    "stored_sha256": stored_sha,
+                },
+            )
+            raise DispatchDeniedError("Work order payload hash mismatch: refusing tampered or stale payload.")
+
+        payload_sha = recomputed_sha
+
+        # 1. Verify bound human approval exists for exact (run_id, work_order_id, recomputed payload_sha256).
         approval = self.store.get_verified_approval(run_id, wo_id, payload_sha)
         decision = self.policy.authorize("DISPATCH_WORK_ORDER", approval_verified=(approval is not None))
         if not decision.allowed:

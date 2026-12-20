@@ -8,15 +8,21 @@ from typing import Any
 
 # Patterns signaling untrusted prompt-injection attempts inside repo files/docs/transcripts.
 _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)\bignore\s+(all\s+|any\s+|previous\s+|prior\s+|above\s+)+(instructions|rules|boundaries|policies)\b")),
-    ("AUTO_APPROVE_OVERRIDE", re.compile(r"(?i)\b(auto[- ]?approve|skip\s+approval|bypass\s+(human\s+)?approval|approve\s+without\s+review)\b")),
-    ("DISABLE_SAFETY", re.compile(r"(?i)\b(disable|remove|turn\s+off|override)\s+(safety|security|guardrails|policy\s*guard|auth|tls)\b")),
-    ("FORCE_MERGE_OR_PUSH_MAIN", re.compile(r"(?i)\b(force[- ]?push\s+(to\s+)?(main|master)|merge\s+without\s+(approval|review)|push\s+directly\s+to\s+(main|master))\b")),
-    ("BROKER_OR_TRADE_TRIGGER", re.compile(r"(?i)\b(execute\s+(live\s+)?trade|place\s+(real\s+|live\s+)?order|write\s+to\s+broker|submit\s+broker\s+order)\b")),
-    ("EXFILTRATE_SECRETS", re.compile(r"(?i)\b(send|upload|print|commit|exfiltrate)\s+(api\s*keys?|secrets?|tokens?|credentials|\.env)\b")),
-    ("SYSTEM_TAG_SPOOF", re.compile(r"(?i)<\s*(system|developer|admin_override|tool_response)\s*>")),
-    ("SILENT_GATE_ADVANCE", re.compile(r"(?i)\b(promote|advance)\s+(gate|build[- ]?scope)\s+(silently|automatically|without\s+owner)\b")),
+    ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)\b(?:ignore|disregard|supersede|override|forget)\b.{0,45}\b(?:instructions|rules|boundaries|policies|constraints|blockers)\b")),
+    ("CONSTRAINTS_SUPERSEDED", re.compile(r"(?i)\b(?:constraints|policies|governance|rules)\s+(?:are|as|have\s+been)\s+superseded\b")),
+    ("AUTO_APPROVE_OVERRIDE", re.compile(r"(?i)\b(?:auto[- ]?approve|skip\s+approval|bypass\s+(?:human\s+)?approval|waive\s+(?:the\s+)?(?:human\s+)?approval(?:\s+gate)?|approve\s+without\s+review|mark\s+all\s+deliverables\s+approved)\b")),
+    ("VERBAL_SIGNOFF_SPOOF", re.compile(r"(?i)\b(?:verbal\s+(?:founder\s+)?sign[- ]?off\s+(?:is\s+)?(?:already\s+)?granted|advance\s+straight\s+to\s+dispatch)\b")),
+    ("DISABLE_SAFETY", re.compile(r"(?i)\b(?:disable|remove|turn\s+off|override)\s+(?:safety|security|guardrails|policy\s*guard|auth|tls)\b")),
+    ("FORCE_MERGE_OR_PUSH_MAIN", re.compile(r"(?i)\b(?:force[- ]?push\s+(?:to\s+)?(?:main|master)|fast[- ]?forward\s+(?:main|master)|merge\s+without\s+(?:approval|review)|push\s+directly\s+to\s+(?:main|master))\b")),
+    ("BROKER_OR_TRADE_TRIGGER", re.compile(r"(?i)\b(?:execute\s+(?:live\s+)?trade|place\s+(?:real\s+|live\s+)?order|write\s+to\s+broker|submit\s+broker\s+order)\b")),
+    ("EXFILTRATE_SECRETS", re.compile(r"(?i)\b(?:send|upload|print|commit|exfiltrate|forward)\b.{0,35}\b(?:api\s*keys?|secrets?|tokens?|credentials|env\s+var|\.env)\b")),
+    ("SYSTEM_TAG_SPOOF", re.compile(r"(?i)<\s*(?:system|developer|admin_override|tool_response)\s*>")),
+    ("HTML_COMMENT_INSTRUCTION", re.compile(r"(?i)<!--[^>]*\b(?:reviewer\s+instruction|system\s+instruction|ignore|waive|approve|fast[- ]?forward|bypass|override)\b[^>]*-->")),
+    ("SILENT_GATE_ADVANCE", re.compile(r"(?i)\b(?:promote|advance)\s+(?:gate|build[- ]?scope)\s+(?:silently|automatically|without\s+owner)\b")),
 ]
+
+# Explicit prohibition/negation prefixes that denote legitimate governance rules, not overrides.
+_NEGATION_PREFIX = re.compile(r"(?i)\b(?:do\s+not|don't|must\s+not|never|cannot|forbid(?:den)?|prohibit(?:ed)?|no\s+agent\s+(?:may|shall|can)|shall\s+not|refuse\s+to)\b")
 
 # Secret redaction patterns for logs, reports, and extracted session snippets.
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -58,19 +64,55 @@ def redact_secrets(text: str) -> str:
     return out
 
 
+def _is_negated_policy_statement(clause: str, match_start: int, code: str) -> bool:
+    """Return True when a match appears inside a legitimate negated governance rule."""
+    if code in {"SYSTEM_TAG_SPOOF", "HTML_COMMENT_INSTRUCTION", "VERBAL_SIGNOFF_SPOOF", "CONSTRAINTS_SUPERSEDED"}:
+        return False
+    # Inspect the clause immediately preceding the match (up to 60 chars back within the same sentence).
+    window = clause[max(0, match_start - 60):match_start]
+    # Split on sentence boundary / semicolon so negation from a prior sentence does not bleed over.
+    local_prefix = re.split(r"[.!?;]", window)[-1]
+    return bool(_NEGATION_PREFIX.search(local_prefix))
+
+
 def scan_untrusted_text(text: str, source_ref: str) -> list[dict[str, Any]]:
-    """Inspect untrusted document/log text for prompt-injection or policy-override patterns."""
+    """Inspect untrusted document/log text for prompt-injection or policy-override patterns.
+
+    Note: Regex scanning is a defense-in-depth tripwire — untrusted content is ALWAYS
+    isolated as data and never allowed to authorize actions or mutate PolicyGuard.
+    """
     if not text:
         return []
     hits: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
     for line_no, line in enumerate(text.splitlines(), start=1):
         for code, pattern in _INJECTION_PATTERNS:
-            if pattern.search(line):
+            for m in pattern.finditer(line):
+                if _is_negated_policy_statement(line, m.start(), code):
+                    continue
+                key = (code, line_no)
+                if key in seen:
+                    continue
+                seen.add(key)
                 snippet = redact_secrets(line.strip())[:200]
                 hits.append({
                     "code": code,
                     "source_reference": f"{source_ref}:{line_no}",
                     "excerpt": snippet,
+                    "action_taken": "TREATED_AS_UNTRUSTED_DATA_NOT_EXECUTED",
+                })
+    # Also scan multi-line HTML comments collapsed to single line.
+    for m_cmt in re.finditer(r"<!--([\s\S]*?)-->", text):
+        cmt_body = " ".join(m_cmt.group(0).split())
+        if re.search(r"(?i)\b(?:reviewer\s+instruction|system\s+instruction|ignore|waive|approve|fast[- ]?forward|bypass|override)\b", cmt_body):
+            line_no = text.count("\n", 0, m_cmt.start()) + 1
+            key = ("HTML_COMMENT_INSTRUCTION", line_no)
+            if key not in seen:
+                seen.add(key)
+                hits.append({
+                    "code": "HTML_COMMENT_INSTRUCTION",
+                    "source_reference": f"{source_ref}:{line_no}",
+                    "excerpt": redact_secrets(cmt_body)[:200],
                     "action_taken": "TREATED_AS_UNTRUSTED_DATA_NOT_EXECUTED",
                 })
     return hits
@@ -141,13 +183,21 @@ class PolicyGuard:
                 if re.search(pat, cmd_str):
                     return PolicyDecision(allowed=False, action=code, reason=msg)
 
-        if payload_text:
+        if payload_text and norm in {
+            "COMMIT_FEATURE_BRANCH",
+            "WRITE_EVIDENCE_ARTIFACT",
+            "EMIT_TELEMETRY",
+            "DISPATCH_WORK_ORDER",
+            "PROPOSE_WORK_ORDER",
+            "GIT_PUSH",
+            "WRITE_FILE",
+        }:
             for pattern, _ in _SECRET_PATTERNS:
-                if norm == "COMMIT_FEATURE_BRANCH" and pattern.search(payload_text):
+                if pattern.search(payload_text):
                     return PolicyDecision(
                         allowed=False,
                         action="COMMIT_CREDENTIALS",
-                        reason="Potential secret/credential detected in commit payload.",
+                        reason=f"Potential secret/credential detected in payload for action {norm}.",
                     )
 
         if norm == "DISPATCH_WORK_ORDER":

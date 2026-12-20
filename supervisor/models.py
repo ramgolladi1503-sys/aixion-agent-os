@@ -22,6 +22,24 @@ def sha256_json(data: Any) -> str:
     return hashlib.sha256(canonical_json(data).encode("utf-8")).hexdigest()
 
 
+def compute_work_order_payload_sha256(work_order: dict[str, Any]) -> str:
+    """Authoritative canonical SHA-256 over immutable CorrectiveWorkOrder fields."""
+    core = {
+        "work_order_id": work_order.get("work_order_id"),
+        "run_id": work_order.get("run_id"),
+        "project": work_order.get("project"),
+        "checkpoint_sha": work_order.get("checkpoint_sha"),
+        "objective_ref": work_order.get("objective_ref"),
+        "defects": work_order.get("defects", []),
+        "allowed_paths": sorted(work_order.get("allowed_paths", [])),
+        "prohibited_paths": sorted(work_order.get("prohibited_paths", [])),
+        "acceptance_checks": work_order.get("acceptance_checks", []),
+        "risk_level": work_order.get("risk_level"),
+        "required_permissions": sorted(work_order.get("required_permissions", [])),
+    }
+    return sha256_json(core)
+
+
 class SupervisorState(str, Enum):
     DISCOVER = "DISCOVER"
     LOAD_OBJECTIVE = "LOAD_OBJECTIVE"
@@ -273,20 +291,7 @@ class CorrectiveWorkOrder:
     created_at: str = field(default_factory=utc_now_iso)
 
     def compute_payload_sha256(self) -> str:
-        core = {
-            "work_order_id": self.work_order_id,
-            "run_id": self.run_id,
-            "project": self.project,
-            "checkpoint_sha": self.checkpoint_sha,
-            "objective_ref": self.objective_ref,
-            "defects": self.defects,
-            "allowed_paths": sorted(self.allowed_paths),
-            "prohibited_paths": sorted(self.prohibited_paths),
-            "acceptance_checks": self.acceptance_checks,
-            "risk_level": self.risk_level,
-            "required_permissions": sorted(self.required_permissions),
-        }
-        return sha256_json(core)
+        return compute_work_order_payload_sha256(asdict(self))
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
