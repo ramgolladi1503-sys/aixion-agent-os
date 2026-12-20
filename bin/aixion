@@ -62,6 +62,10 @@ def main():
         
     elif cmd == "catalog" and len(sys.argv) > 2 and sys.argv[2] == "sync":
         check_sync()
+
+    elif cmd == "supervisor":
+        from supervisor.cli import main as supervisor_main
+        raise SystemExit(supervisor_main(sys.argv[2:]))
         
     elif cmd == "project" and len(sys.argv) > 2 and sys.argv[2] == "status":
         curr = Path(".").resolve()

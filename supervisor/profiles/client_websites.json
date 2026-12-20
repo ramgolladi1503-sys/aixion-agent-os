@@ -1,0 +1,120 @@
+{
+  "profile_id": "client_websites",
+  "display_name": "Client Websites & Cinematic Web Experiences (e.g., KBA)",
+  "version": "1.0.0",
+  "reference_projects": [
+    "pilots/KBA-snapshot"
+  ],
+  "objective_files": [
+    "CINEMATIC_STORYBOARD.md",
+    "MOTION_SPECIFICATION.md",
+    "BRAND_GUIDELINES.md",
+    "QA_ACCEPTANCE_CRITERIA.md",
+    "BUSINESS_CONTENT_REGISTER.md",
+    "OWNER_APPROVAL_CHECKLIST.md"
+  ],
+  "evidence_files": [
+    "MASTER_PROJECT_JOURNAL.md",
+    "TEST_RESULTS.md",
+    "ACCESSIBILITY_REPORT.md",
+    "PERFORMANCE_REPORT.md",
+    "ASSET_MANIFEST.json",
+    "PROJECT_STATUS.md",
+    "evidence/results.json",
+    "evidence/contrast.log",
+    "evidence/touch.log",
+    "evidence/archive.log"
+  ],
+  "forbidden_actions": [
+    "Deploy or publish to public hosting without written owner approval",
+    "Send real WhatsApp, SMS, email, or enquiry messages during automated tests",
+    "Publish unapproved business facts, personnel names, coaches, facilities, pricing, or affiliations",
+    "Commit unverified map pins, placeholder legal/privacy copy, or uncleared third-party media",
+    "Substitute simple fade/slide animations for authored scroll choreography without founder sign-off",
+    "Claim physical mobile device performance or WCAG compliance solely from desktop emulation or axe scans"
+  ],
+  "default_checks": [
+    "npm run build",
+    "npm test (multi-engine Playwright matrix: Chromium 8 viewports, WebKit and Firefox portrait/desktop)",
+    "Reverse-scroll and frame-consistency verification",
+    "Projected focal-subject visibility and contrast sweep across target aspect ratios",
+    "Cold mobile CLS and frame-callback pacing check",
+    "Automated axe accessibility scan plus keyboard navigation and reduced-motion fallback verification",
+    "Offline archive integrity and SHA-256 asset manifest reread verification",
+    "Outbound link/enquiry interception verification (no real external calls)"
+  ],
+  "quality_gates": [
+    {
+      "gate_id": "CW-G1-OBJECTIVE-ALIGNMENT",
+      "name": "Cinematic Experience vs Basic Animation",
+      "requires": [
+        "All storyboard chapters scrub forward and backward deterministically",
+        "Scroll choreography, camera tracking, focal contrast, and transitions match revised creative objective",
+        "Known creative/realism limitations are disclosed as PARTIAL_BLOCKED rather than marked complete"
+      ]
+    },
+    {
+      "gate_id": "CW-G2-VISUAL-FIDELITY",
+      "name": "Visual & Responsive Fidelity",
+      "requires": [
+        "Frame-level visual inspection across desktop and mobile portrait viewports",
+        "No clipping of primary focal subject, cut-off limbs/props, startup flashes, or rotation phase jumps",
+        "Consistent orientation progress preservation on resize/touch"
+      ]
+    },
+    {
+      "gate_id": "CW-G3-ACCESSIBILITY-MOTION",
+      "name": "Accessibility & Reduced Motion",
+      "requires": [
+        "Zero axe violations on tested rule sets (documented as subset of WCAG, not full certification)",
+        "Keyboard order, focus management, disabled-WebGL fallback, and reduced-motion alternative verified"
+      ]
+    },
+    {
+      "gate_id": "CW-G4-PERFORMANCE-DELIVERY",
+      "name": "Performance & Cold Delivery",
+      "requires": [
+        "Cold portrait CLS measured and within threshold (e.g., <= 0.1, target 0.0)",
+        "Throttled delivery/prefetch checks confirm no excessive frame drops during scroll",
+        "Bundle size warnings and physical-device test gaps explicitly logged"
+      ]
+    },
+    {
+      "gate_id": "CW-G5-USER-JOURNEYS-SAFETY",
+      "name": "Real User Journeys & Content Approvals",
+      "requires": [
+        "Menu, skip, chapter nav, modal, enquiry validation, booking collision/expiry, and intercepted handoff flows tested",
+        "Unapproved business records suppressed by default",
+        "Written owner checklist sign-off before publication"
+      ]
+    }
+  ],
+  "failure_signals": [
+    "CLS > 0.1 on cold mobile portrait load",
+    "Projected focal subject leaves visible viewport (|NDC| > 1.0) during key narrative beat",
+    "Low grayscale contrast separation against background during backlit/bright scenes",
+    "Reverse-scroll pixel hash mismatch between forward and return positions",
+    "Resize/orientation change causes jump in scroll/chapter phase progress",
+    "Missing font CSS or startup fallback flash before WebGL poster/hydration",
+    "Geometry/rig artifacts (stretched textures, clipped silhouettes, reversed knees, zero-length solver mutation)",
+    "Unapproved outbound message, placeholder business claim, or uncleared stock/footage in dist"
+  ],
+  "false_completion_indicators": [
+    "Equating passing Playwright functional tests with photorealistic or cinematic acceptance",
+    "Claiming WCAG compliance from automated axe scans alone",
+    "Reporting numerical rig/joint-center residuals (< 1e-12 m) as proof of anatomical or visual realism",
+    "Marking owner publication ready while OWNER_APPROVAL_CHECKLIST.md items remain unchecked",
+    "Treating emulated mobile frame callbacks as equivalent to physical smartphone testing",
+    "Claiming a continuous physical shot across separately filmed or illustrated takes"
+  ],
+  "required_review_dimensions": [
+    "creative_cinematic_fidelity",
+    "scroll_choreography_and_reversal",
+    "visual_inspection_desktop_and_mobile",
+    "responsive_layout_and_orientation",
+    "accessibility_and_reduced_motion",
+    "performance_and_cold_delivery",
+    "real_user_journeys_and_safety",
+    "asset_provenance_and_owner_approvals"
+  ]
+}

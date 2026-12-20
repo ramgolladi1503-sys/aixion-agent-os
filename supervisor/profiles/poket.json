@@ -1,0 +1,117 @@
+{
+  "profile_id": "poket",
+  "display_name": "Poket / Aixion Control Tower",
+  "version": "1.0.0",
+  "reference_projects": [
+    "poket"
+  ],
+  "objective_files": [
+    "AGENTS.md",
+    "docs/build-scope.json",
+    "docs/handoffs/B00.md",
+    "docs/handoffs/REGRESSION_INVENTORY.md",
+    "docs/handoffs/CHECKPOINT.md"
+  ],
+  "evidence_files": [
+    "docs/evidence/B00/baseline-selection.json",
+    "docs/evidence/B00/android-baseline.json",
+    "docs/evidence/B00/apksim-linux.json",
+    "docs/evidence/B00/lint-001.json",
+    "docs/evidence/B00/reg-001.json",
+    "docs/evidence/B00/access-001.json",
+    "docs/evidence/B00/connector-baseline.json",
+    "docs/evidence/B00/integration-001.json",
+    "docs/evidence/B01/codex-local-001.json"
+  ],
+  "forbidden_actions": [
+    "Advance build-scope gates (e.g., B00 -> B01 or B01 -> B02) without explicit human approval and all required evidence",
+    "Edit application code during audit-only gates (e.g., B00) even if allowlists change without explicit governance override",
+    "Overwrite main governance files (AGENTS.md, .aixion/config.json, .github/workflows/aixion-governance.yml) with donor snapshot trees",
+    "Suppress lint errors or raise Android minSdk to bypass API-level checks (must keep API 26 fallback)",
+    "Lower accessibility contrast thresholds (e.g., 4.5:1) or theme contract requirements to make UI tests pass",
+    "Collect credentials, provision paid resources, incur cloud charges, or alter signing/auth/production data",
+    "Claim live provider certification or physical Android device acceptance from local mocked tests or APKSim startup frames"
+  ],
+  "default_checks": [
+    "python3 -m unittest scripts/test_build_scope.py",
+    "NO_PROXY=127.0.0.1,localhost python -m pytest -q -rs integrations --import-mode=importlib",
+    "Backend B01 approval, lease, claim, replay, hash-contract, Codex hook, and SQLite restart pytest suites",
+    "gradle --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDebug (on host with Android SDK 35)",
+    "Regression inventory check (R01-R22) comparing donor vs main coverage before any merge",
+    "Local environment inventory check (agent CLIs, Android SDK, USB devices, private HTTPS/VPN, FCM) without collecting secrets"
+  ],
+  "quality_gates": [
+    {
+      "gate_id": "PK-G1-B-SERIES-GOVERNANCE",
+      "name": "B-Series Scope & Governance Preservation",
+      "requires": [
+        "Integration anchored on main preserving AGENTS.md, .aixion/config.json, and aixion-governance.yml",
+        "Donor snapshot inspected in isolation; never blindly replaces main",
+        "Active build-scope.json gate strictly enforced; a single task JSON cannot close an entire gate"
+      ]
+    },
+    {
+      "gate_id": "PK-G2-PERMISSION-AND-CLAIM-CONTRACTS",
+      "name": "Fail-Closed Approval, Lease & Claim Boundaries",
+      "requires": [
+        "Matching claim succeeds strictly once (single-consume)",
+        "Replay, changed payload hash, changed session, expired lease, denial, and API restart all fail closed",
+        "Claim binding cannot be made optional"
+      ]
+    },
+    {
+      "gate_id": "PK-G3-NATIVE-AGENT-HOOKS",
+      "name": "Connector & Native Hook Evidence Separation",
+      "requires": [
+        "Antigravity PreToolUse and Codex PermissionRequest plus deadline HTTP transport verified via spawned local processes",
+        "Controlled loopback/DNS-fixture tests clearly separated from live provider interactive certification",
+        "Platform-specific skips (e.g., 8 Windows ACL/Credential Manager tests on Linux/macOS) reported explicitly"
+      ]
+    },
+    {
+      "gate_id": "PK-G4-ANDROID-VERIFICATION-BOUNDARY",
+      "name": "Android Lint, Contrast, Regression & Device Boundary",
+      "requires": [
+        "Zero :app:lintDebug errors with API 26 fallback preserved (no suppression, no minSdk bump)",
+        "All R01-R22 regression behaviors reconciled (especially R06 fail-closed badge, R07-R08 back logout, R17 identity dedupe, R19/R22 semantics)",
+        "Palette contrast >= 4.5 and theme contracts pass",
+        "APKSim first frames explicitly limited to startup probes; physical Android device required for approvals, notifications, and cellular connectivity"
+      ]
+    },
+    {
+      "gate_id": "PK-G5-RUNTIME-ENVIRONMENT-TRUTH",
+      "name": "Tooling, Proxy & Hardware Honesty",
+      "requires": [
+        "Missing SDK/hardware/VPN/FCM reported as blocked/absent rather than inferred",
+        "Host HTTP_PROXY / NO_PROXY and PYTHONPATH / interpreter-path isolation caveats documented in evidence JSON"
+      ]
+    }
+  ],
+  "failure_signals": [
+    "Combined Gradle invocation fails on NewApi (windowLightNavigationBar on minSdk 26) or UnusedBoxWithConstraintsScope",
+    "TowerPaletteContrastTest fails (e.g., danger on subtle 4.43 vs 4.5 minimum)",
+    "TowerThemeContractTest fails (editorial serif vs sans serif mismatch)",
+    "Donor snapshot drops main governance files or 22 regression tests (18 JVM + 4 instrumentation)",
+    "APKSim control socket denied (0/3 view inspections)",
+    "Host HTTP_PROXY intercepts loopback httpx calls without NO_PROXY=127.0.0.1,localhost",
+    "Child Python process drops PYTHONPATH DNS fixture or uses mismatched interpreter path",
+    "Missing Android SDK, USB phone, active Tailscale/WireGuard, or google-services.json reported without blocking downstream gate"
+  ],
+  "false_completion_indicators": [
+    "Treating 255/255 JVM unit tests passing as closing B00 when :app:lintDebug has 4 errors",
+    "Treating APKSim headless first-frame RESUMED logs as physical Android device acceptance",
+    "Treating local FastAPI + DNS-fixture or spawned uvicorn tests as live Codex/Antigravity provider certification",
+    "Marking B00 closed from a single task evidence JSON file",
+    "Ignoring 8 skipped Windows ACL/Credential Manager/reparse tests when reporting full cross-platform pass",
+    "Ignoring semantic drift in R19 (positive vs inkMuted) or R22 (errorMessage -> danger) because similar test files exist"
+  ],
+  "required_review_dimensions": [
+    "b_series_scope_and_governance",
+    "permission_lease_claim_fail_closed",
+    "native_agent_hooks_and_connectors",
+    "android_lint_contrast_and_regressions",
+    "emulator_vs_physical_device_boundary",
+    "runtime_environment_and_proxy_isolation",
+    "independent_qa_and_owner_signoff"
+  ]
+}

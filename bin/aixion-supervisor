@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Executable entrypoint for AIX-SUPERVISOR-001."""
+
+import sys
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR))
+
+from supervisor.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

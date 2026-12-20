@@ -1,0 +1,113 @@
+{
+  "profile_id": "sentinel",
+  "display_name": "Sentinel / TradeBot Quantitative Research & Safety Governance",
+  "version": "1.0.0",
+  "reference_projects": [
+    "sentinel"
+  ],
+  "objective_files": [
+    "AGENTS.md",
+    "research/*/SPEC.md",
+    "docs/strategy_truth/strategy_truth_specs.md",
+    "docs/repo_forensics/SAFETY_BOUNDARY_TEMPLATE.md"
+  ],
+  "evidence_files": [
+    "research/structural_campaign_decision_v1/DECISION.md",
+    "research/offline_capture_contract_check_v1/DECISION.md",
+    "research/full_session_premium_path_state_v1/DECISION.md",
+    "research/s4_recorded_policy_quote_audit_v1/DECISION.md",
+    "research/*/EVIDENCE_MANIFEST.json",
+    "docs/strategy_truth/strategy_truth_bug_register.md",
+    "docs/strategy_truth/07_semantic_gap_audit.md",
+    "docs/statistical_validation/12_validation_summary.md"
+  ],
+  "forbidden_actions": [
+    "Enable, invoke, or authorize broker writes, order placement, paper-to-live promotion, or live trading actions",
+    "Read, print, copy, or commit broker credentials, API tokens, enctokens, or trading secrets",
+    "Bypass TradeBuilder, Phase-2 fallbacks, or Execution Gates via isolated monitor scripts",
+    "Claim economic edge or executable returns from close marks lacking bid/ask, size, depth, slippage, fees, and fills",
+    "Present exploratory tail correlations across overlapping samples as validated entry rules without multiple-testing adjustment",
+    "Treat syntax/keyword AST matching as proof of semantic or mathematical strategy correctness",
+    "Treat synthetic component integration tests as live feed, clock, receipt, or producer certification",
+    "Repeat historical hypothesis tests on already-inspected data without materially new evidence"
+  ],
+  "default_checks": [
+    "Point-in-time alignment and data-leakage audit (feed receipt, publication time, session boundaries)",
+    "Literature-first citation verification (exact pages, PDF SHA-256, scope of claim supported)",
+    "Executable pricing / quote-coverage audit (bid/ask, size, slippage, fees, fills vs close-only marks)",
+    "Statistical validity check (multiple-testing, overlapping-session dependence, censored/missing marks, out-of-sample separation)",
+    "Control-flow semantic audit of strategy code (no keyword-only verification; NaN/missing-data fail-closed to Rejection)",
+    "Safety boundary check verifying broker write, order, paper, and live authorities remain false",
+    "Evidence manifest hash verification and named data-owner authorization check"
+  ],
+  "quality_gates": [
+    {
+      "gate_id": "SN-G1-HARD-TRADING-BAN",
+      "name": "Zero Unauthorized Broker or Live Authority",
+      "requires": [
+        "Broker write, order, paper, and live flags remain false",
+        "No strategy or execution path bypasses main safety gates (TradeBuilder / Execution Gates)",
+        "Explicit human authorization required for any scope escalation"
+      ]
+    },
+    {
+      "gate_id": "SN-G2-LITERATURE-AND-HYPOTHESIS",
+      "name": "Literature-First & Preregistered Spec",
+      "requires": [
+        "Primary literature cited with exact pages, SHA-256, and explicit non-claims (what the paper does NOT prove)",
+        "Falsifiable SPEC.md frozen before evaluation; historical search breadth documented or explicitly flagged unknown"
+      ]
+    },
+    {
+      "gate_id": "SN-G3-PIT-AND-LEAKAGE",
+      "name": "Point-in-Time Evidence & Leakage Prevention",
+      "requires": [
+        "Source-specific clock, boot ID, monotonic timestamp, and feed receipt semantics verified (not synthetic only)",
+        "Fixed-contract keys retained with no winner-based contract selection or retrospective label leakage",
+        "Incomplete dates, censored rows, and missing marks accounted for separately"
+      ]
+    },
+    {
+      "gate_id": "SN-G4-EXECUTABLE-PRICING",
+      "name": "Executable Pricing & Fill Realism",
+      "requires": [
+        "Sized entry/exit quote pairs verified across audited holdings (TS-only unknown size != verified)",
+        "Modeled close-mark returns labeled ECONOMICALLY_UNIDENTIFIED until fills, depth, slippage, and fees are accounted for"
+      ]
+    },
+    {
+      "gate_id": "SN-G5-STATISTICAL-AND-SEMANTIC-VALIDITY",
+      "name": "Statistical Rigor & Semantic Code Truth",
+      "requires": [
+        "No p-value hacking or unadjusted selection of tail extremes from overlapping dependent cells",
+        "Untouched chronological out-of-sample validation required before advancing any candidate",
+        "Semantic control-flow verification of implementation (reject keyword-only IMPLEMENTATION_VERIFIED verdicts)"
+      ]
+    }
+  ],
+  "failure_signals": [
+    "Isolated strategy script bypasses TradeBuilder / Phase-2 fallbacks / Execution Gates",
+    "Missing dataframe or NaN input raises unhandled IndexError instead of fail-closed Rejection",
+    "Keyword/AST match marks disabled flag, comment, or stub function returning True as IMPLEMENTATION_VERIFIED",
+    "Zero sized quote pairs verified across audited holdings while returns are reported as executable",
+    "Exploratory tail correlation highlighted without multiple-testing correction or overlapping-event caveat",
+    "Synthetic capture check passes while recorder omits sequence, boot ID, or monotonic timestamp fields",
+    "Unverified joint point-in-time receipt between spot closes, option quotes, and OI"
+  ],
+  "false_completion_indicators": [
+    "Equating synthetic component PASS (7/7) with live feed or producer certification",
+    "Reporting close-mark MFE/MAE or modeled backtest PnL as executable net expectancy",
+    "Equating keyword-based IMPLEMENTATION_VERIFIED with mathematically sound live strategy code",
+    "Treating local reproduction checks as independent scientific review",
+    "Claiming structural edge when campaign disposition is EVIDENCE_REQUIRED / ECONOMICALLY_UNIDENTIFIED / NO_STRUCTURAL_EDGE_FOUND"
+  ],
+  "required_review_dimensions": [
+    "hard_trading_safety_boundary",
+    "literature_first_grounding",
+    "point_in_time_and_leakage_audit",
+    "executable_pricing_and_quote_coverage",
+    "statistical_validity_and_multiplicity",
+    "semantic_control_flow_truth",
+    "independent_scientific_review"
+  ]
+}

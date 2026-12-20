@@ -1,0 +1,113 @@
+{
+  "profile_id": "mahabharatam",
+  "display_name": "Mahabharatam Critical-Edition Knowledge & Narrative Verification",
+  "version": "1.0.0",
+  "reference_projects": [
+    "projects/Mahabharata-checkpoint"
+  ],
+  "objective_files": [
+    "docs/build-scope.json",
+    "AGENTS.md",
+    "source-lock manifests (Critical Edition witness & translation lock files)"
+  ],
+  "evidence_files": [
+    "r8527-coverage.log",
+    "r8527-knowledge.log",
+    "r8528-knowledge.log",
+    "r8528-knowledge-revised.log",
+    "r8528-knowledge-final.log",
+    "r8528-focused-tests.log",
+    "r8528-archive.log",
+    "r8529-knowledge.log",
+    "r8529-archive.log",
+    "r8528-followup/archive.log"
+  ],
+  "forbidden_actions": [
+    "Attribute translator expansions or T01 commentary wording to the Critical Edition (CE) source text",
+    "Silently merge conflicting manuscript/witness accounts instead of preserving witness conflicts separately",
+    "Invent names for unnamed characters, children, or parentage edges absent from locked source lines",
+    "Collapse ambiguous terms (e.g., service terms vs marriage) into definitive relationship edges",
+    "Mark full witness coverage, identity resolution, or independent review complete while flags remain NOT_COMPLETE/NOT_RUN/NOT_CERTIFIED",
+    "Modify locked base archives or admit unsafe/omitted paths into incremental research archives",
+    "Advance release acceptance gates solely from focused unit tests or internal structural integrity PASS"
+  ],
+  "default_checks": [
+    "Verse-order and section-completeness tests against locked Critical Edition source lines and hashes",
+    "Citation ID resolution checks across book/master-draft ledgers",
+    "Relationship/genealogy endpoint validity and causality sequence checks",
+    "Translation-vs-CE attribution isolation checks",
+    "Witness-conflict preservation checks (no silent merging)",
+    "Knowledge graph integrity check (unresolved_link_endpoints == 0, preserved_evidence_ids monotonicity)",
+    "Incremental research archive verification (base commit diff omission check, base hash check, unsafe path rejection, deterministic checksum)"
+  ],
+  "quality_gates": [
+    {
+      "gate_id": "MB-G1-SOURCE-AUTHORITY",
+      "name": "Critical Edition Source Lock & Attribution",
+      "requires": [
+        "Every verse maps to locked CE source lines with verified hashes",
+        "Translation differences remain explicitly attributed to their witness/translator (e.g., T01) and never misreported as CE wording"
+      ]
+    },
+    {
+      "gate_id": "MB-G2-TEXTUAL-VERIFICATION",
+      "name": "Textual & Citation Completeness",
+      "requires": [
+        "Ordered verse counts match locked source sections",
+        "All book and master-draft citation IDs resolve with zero unresolved link endpoints",
+        "Preserved evidence IDs never silently disappear across revisions"
+      ]
+    },
+    {
+      "gate_id": "MB-G3-GENEALOGY-CONSISTENCY",
+      "name": "Genealogy & Relationship Rigor",
+      "requires": [
+        "All genealogy edges resolve to source-attested people",
+        "Named sons, parentage, and causal sequences (curses, transfers, injunctions) remain source-bound",
+        "Service terms or ambiguous phrases are not misrepresented as marriage or lineage claims"
+      ]
+    },
+    {
+      "gate_id": "MB-G4-SCENE-BOUNDARIES-INTERPRETATIONS",
+      "name": "Scene Boundaries & Unresolved Interpretations",
+      "requires": [
+        "Witness conflicts preserved separately without forced reconciliation",
+        "Unnamed entities stay unnamed and open findings (e.g., injunctions, hand-grasp ambiguities) stay explicitly open"
+      ]
+    },
+    {
+      "gate_id": "MB-G5-RELEASE-ACCEPTANCE",
+      "name": "Archive Integrity & Release Gates",
+      "requires": [
+        "Deterministic incremental archive checksum matches base commit diff without omitted files or unsafe paths",
+        "Explicit gate statuses tracked for identity_resolution, independent_review, and full_witness_coverage",
+        "Release requires independent review and full witness review beyond indexed reference counts"
+      ]
+    }
+  ],
+  "failure_signals": [
+    "Unresolved link endpoint (> 0) in knowledge graph",
+    "Drop in preserved_evidence_ids between consecutive revisions",
+    "Translation expansion or commentary attributed to Critical Edition source lines",
+    "Conflicting witness readings merged into a single asserted fact",
+    "Unnamed entity given a synthesized name or unverified genealogy edge",
+    "Base archive hash mismatch, omitted modified file relative to base commit, or unsafe archive path",
+    "Chapter coverage count misstated as fully reviewed when full review remains open"
+  ],
+  "false_completion_indicators": [
+    "Equating integrity: PASS with full_witness_coverage: CERTIFIED or independent_review: PASS",
+    "Equating 1,731/1,995 chapters having indexed references with complete textual review",
+    "Treating 50 passing focused batch tests as certification of the full epic knowledge base",
+    "Assuming deterministic archive zip checksum verifies scholarly accuracy",
+    "Reporting identity_resolution complete when status explicitly reads NOT_COMPLETE"
+  ],
+  "required_review_dimensions": [
+    "source_authority_and_witness_locking",
+    "translation_vs_ce_attribution",
+    "textual_and_citation_verification",
+    "genealogy_and_causality_consistency",
+    "scene_boundaries_and_open_findings",
+    "archive_determinism_and_evidence_preservation",
+    "independent_review_and_release_gates"
+  ]
+}

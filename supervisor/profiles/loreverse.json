@@ -1,0 +1,124 @@
+{
+  "profile_id": "loreverse",
+  "display_name": "Loreverse Pre-Production & Spatial Storyboard",
+  "version": "1.0.0",
+  "reference_projects": [
+    "projects/Loreverse-working",
+    "projects/Loreverse-recovery-review-20261218"
+  ],
+  "objective_files": [
+    "docs/PRODUCTION_BIBLE.md",
+    "docs/preproduction/CINEMATIC_MASTER_PROGRAMME.md",
+    "docs/preproduction/CINEMATIC_SHOOTING_SCRIPT.md",
+    "docs/preproduction/NEXT.md",
+    "docs/preproduction/HELD_CANDIDATES.md"
+  ],
+  "evidence_files": [
+    "docs/preproduction/STATUS.md",
+    "docs/preproduction/ACCEPTANCE.json",
+    "docs/preproduction/COVERAGE_RECHECK.md",
+    "docs/preproduction/LIVE_COVERAGE.json",
+    "docs/preproduction/HANDOFF_SOURCE_LOCK.json",
+    "docs/preproduction/SCREEN_VISUAL_RECHECK.md",
+    "docs/preproduction/DIRECTOR_PLAYBACK_RECHECK.md",
+    "docs/preproduction/ISSUES.md",
+    "docs/preproduction/SECURITY_SCAN.md",
+    "cinematic/fidelity_exclusions.json"
+  ],
+  "forbidden_actions": [
+    "Equate asset indexing, SHA-256 hash verification, or reused framing crops with independent shots or completed production",
+    "Retry moderation-blocked or safety-rejected image generation requests",
+    "Illustrate events whose R15 visible_set_policy requires a neutral production slate only",
+    "Import held, disputed, excluded, or recovery-review candidates without explicit review and manifest approval",
+    "Count duplicate/byte-identical images or held-candidate package counts toward indexed event coverage",
+    "Claim rights clearance, character identity, actor-likeness approval, or founder sign-off from flag/logo screening alone",
+    "Bypass source-link permission gates or start final public website production while disposition is HOLD"
+  ],
+  "default_checks": [
+    "python3 cinematic/lock_sources.py --check",
+    "python3 studies/build_index.py --check",
+    "python3 studies/build_scene_routes.py --check",
+    "python3 cinematic/build_production_index.py --check",
+    "python3 cinematic/build_live_coverage.py --check",
+    "python3 cinematic/coverage_audit.py --verify-hash",
+    "python3 previs/audit_event_frames.py --check",
+    "python3 previs/audit_spatial_sequences.py",
+    "python3 cinematic/build_composition_index.py --check",
+    "python3 previs/check_navigation_compositions.py",
+    "python3 cinematic/prepare_held_candidates.py --verify-package <pkg>"
+  ],
+  "quality_gates": [
+    {
+      "gate_id": "LV-G1-SOURCE-AND-POLICY-LOCK",
+      "name": "Source Authority & R15 Policy Compliance",
+      "requires": [
+        "Every event asset maps to verified source lock hashes and valid event ID",
+        "Neutral-slate-only and blocked-scene exclusions strictly enforced",
+        "Missing source archives explicitly block preparation rather than silently substituting"
+      ]
+    },
+    {
+      "gate_id": "LV-G2-COVERAGE-ACCOUNTING",
+      "name": "Honest Event vs Panel vs Shot Accounting",
+      "requires": [
+        "Separate counts reported for source events, events with held artwork, alternate files, reused framing crops, unbuilt panel slots, and approved independent shots",
+        "Duplicate SHA-256 detection blocks cross-event byte-identical image substitution",
+        "Symbolic studies and non-indexed packages excluded from event coverage totals"
+      ]
+    },
+    {
+      "gate_id": "LV-G3-VISUAL-REVIEW-SEPARATION",
+      "name": "Image Generation vs Image Review",
+      "requires": [
+        "Exact-byte visual inspection for flags, symbols, text, logos, watermarks, weapons, injury, and actor likeness",
+        "Action/setting fidelity verified against source beat (style match alone is insufficient)",
+        "Flag review PASS kept strictly distinct from source fidelity, rights, and founder approval"
+      ]
+    },
+    {
+      "gate_id": "LV-G4-PROVENANCE-AND-STAGING",
+      "name": "Asset Provenance & Spatial Staging",
+      "requires": [
+        "Verbatim prompt (or explicitly labeled review brief) and SHA-256 retained in provenance",
+        "Draft camera bounds (BOUNDS_BLOCKING_DRAFT) and missing audio/state bindings explicitly flagged",
+        "2D crop proposals not misrepresented as 3D depth, parallax, or spatial navigation"
+      ]
+    },
+    {
+      "gate_id": "LV-G5-PRODUCTION-AND-FOUNDER-GATE",
+      "name": "Acceptance Disposition & Rights Gate",
+      "requires": [
+        "Independent creative review, rights review, physical-device check, and founder sign-off tracked separately",
+        "Earlier partial approvals do not automatically approve subsequent batches or close S0.8"
+      ]
+    }
+  ],
+  "failure_signals": [
+    "Byte-identical PNG SHA-256 mapped to two different event manifests",
+    "Generated diorama matches visual style but omits essential source action or invents unsupported aircraft/props/characters",
+    "Event under neutral-slate-only R15 policy receives generated scene art",
+    "Previously moderation-blocked or excluded event retried automatically",
+    "Reused still across establish/approach/hold panels counted as independent shots",
+    "Held candidate package counts merged into indexed event coverage",
+    "Background deviates from spec (e.g., non-uniform near-black vs #050811) without disclosure",
+    "Mobile layout clips bounded scroll panels, crowds captions, or shows dead controls"
+  ],
+  "false_completion_indicators": [
+    "Claiming production complete because all 2,139 events are indexed in manifest JSON",
+    "Claiming 1,359–3,549 storyboard panels complete when they are framing crops reusing stills and independent shots == 0",
+    "Treating flagReview=PASS or SHA-256 hash audit PASS as visual/source-fidelity approval",
+    "Treating earlier founder panel feedback as blanket approval for newly generated image batches",
+    "Reporting 2D crop pan/zoom animations as 3D/WebGL spatial staging",
+    "Equating file-level audio reel checks with creative sound/mix approval"
+  ],
+  "required_review_dimensions": [
+    "event_coverage_accounting",
+    "storyboard_and_independent_shots",
+    "image_generation_vs_review_separation",
+    "source_fidelity_and_r15_restrictions",
+    "asset_provenance_and_deduplication",
+    "spatial_staging_honesty",
+    "rights_and_likeness_holds",
+    "founder_acceptance_gates"
+  ]
+}
