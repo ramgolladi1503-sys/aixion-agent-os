@@ -82,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--check", action="append")
     p_ver.set_defaults(func=_cmd_verify)
 
+    p_wf = sub.add_parser("plan-workforce", help="Generate a resource-bounded Unlimited Workforce plan from the 283-agent catalog")
+    p_wf.add_argument("--prompt", required=True)
+    p_wf.add_argument("--profile", default=None)
+    p_wf.add_argument("--ram-gb", type=float, default=8.0)
+    p_wf.add_argument("--max-workers", type=int, default=2)
+    p_wf.set_defaults(func=_cmd_plan_workforce)
+
     args = parser.parse_args(argv)
     return int(args.func(args))
 
@@ -146,6 +153,19 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     rt = _build_runtime(args)
     rec = rt.verify_correction(args.run_id, checks=_parse_checks(args.check), verifier_id=args.verifier)
     print(json.dumps(rec.to_dict(), indent=2))
+    return 0
+
+
+def _cmd_plan_workforce(args: argparse.Namespace) -> int:
+    from .workforce_planner import ResourceEnvelope, WorkforcePlanner
+
+    planner = WorkforcePlanner()
+    plan = planner.plan_workforce(
+        args.prompt,
+        profile_id=args.profile,
+        envelope=ResourceEnvelope(ram_gb=args.ram_gb, max_concurrent_workers=args.max_workers),
+    )
+    print(json.dumps(plan, indent=2))
     return 0
 
 

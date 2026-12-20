@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from routing.router import AgentRouter
+from .workforce_planner import WorkforcePlanner
 
 from .model_adapter import DeterministicRuleAdapter, ModelAdapter
 from .models import (
@@ -276,12 +276,25 @@ def build_corrective_work_order(
         objective.objective_summary,
     )
 
-    # Reuse existing AgentRouter for role suggestions (documented as advisory only).
+    # Reuse existing Agent OS catalog via discipline-aware WorkforcePlanner (Unlimited Workforce Thinking).
     recommended_team: list[dict[str, Any]] = []
     try:
-        router = AgentRouter()
-        routed = router.select_team(summary)
-        recommended_team = routed.get("selected_team", [])
+        wf_plan = WorkforcePlanner().plan_workforce(
+            f"{objective.project_name}: {summary}",
+            profile_id=objective.profile_id,
+            defects=defect_dicts,
+        )
+        for slot in wf_plan.get("optimized_workforce", []):
+            spec = slot.get("primary_specialist")
+            if spec:
+                recommended_team.append({
+                    "slot": slot["slot"],
+                    "agent_id": spec["agent_id"],
+                    "display_name": spec["display_name"],
+                    "division": spec["division"],
+                    "risk": spec["risk"],
+                    "match_score": spec["match_score"],
+                })
     except Exception:
         recommended_team = []
 

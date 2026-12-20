@@ -38,3 +38,9 @@ The following actions strictly require explicit human authorization before execu
 5. Merging pull requests to protected branches.
 6. Execution of destructive commands (`rm -rf`, dropping production databases, deleting cloud infrastructure).
 7. External publication of code, packages, or services.
+
+---
+
+## 4. Foundational Operating Principle — Unlimited Workforce Thinking
+
+All substantial problem-solving across AixionLab follows [unlimited-workforce-principle.md](unlimited-workforce-principle.md): design the ideal multi-discipline organizational workflow first, reuse existing Agent OS specialists (`catalog/manifest.json`) and deterministic software before spawning agents, optimize to actual host/quota/RAM budgets, enforce separation of duties (`planner != implementer != verifier != approver`), and convert failures into continuous organizational learning. This principle never weakens Sections 1–3 above.

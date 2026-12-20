@@ -45,6 +45,7 @@ The Operational Supervisor MUST load skills in three deterministic stages:
 | `ISSUING_CORRECTION` | `corrective-work-order-generation` | `skills/supervisor/corrective-work-order-generation/SKILL.md` | `work order`, `remediation`, `fix`, `corrective`, `defect`, `qa failed`, `rework` | ~2,000 | `fs:read`, `git:read`, `json:validate` | Primary @ `ISSUING_CORRECTION` (`MEDIUM`) |
 | `CLASSIFYING_FAILURE` | `failure-classification` | `skills/supervisor/failure-classification/SKILL.md` | `failure`, `error`, `crash`, `timeout`, `flaky`, `triage`, `root cause`, `retryable` | ~1,950 | `fs:read`, `git:read`, `log:read`, `json:validate` | Primary @ `CLASSIFYING_FAILURE` (`MEDIUM`) |
 | `RECOVERING`, `ESCALATED` | `recovery-and-escalation` | `skills/supervisor/recovery-and-escalation/SKILL.md` | `recover`, `rollback`, `retry`, `escalate`, `human approval`, `gate`, `circuit breaker`, `blocked` | ~2,050 | `fs:read`, `git:read`, `state:read`, `json:validate` | Primary @ `RECOVERING`/`ESCALATED` (`HIGH`) |
+| `PLANNING`, `ISSUING_CORRECTION`, `LOAD_OBJECTIVE` | `unlimited-workforce-planning` | `skills/supervisor/unlimited-workforce-planning/SKILL.md` | `workforce`, `disciplines`, `org design`, `ideal team`, `decompose`, `missing discipline` | ~1,650 | `workforce_planner`, `catalog:read`, `json:validate` | Primary @ `LOAD_OBJECTIVE`/`PLAN_CORRECTION` (`LOW`) |
 
 ### Per-State Activation Footprint
 
