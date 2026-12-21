@@ -46,13 +46,17 @@ python3 evaluation/run_supervisor_eval.py
 - **Automated B01 Baseline Reproduced:** `integrations/` **328 passed, 8 skipped** (Windows-only), `backend/` **157 passed, 0 failed**, `scripts/test_build_scope.py` **12 passed, 0 failed**.
 - **Live Backend + Hook Subprocess Matrix (8/8 passed):** Approve once (`claim_count == 1`), replay denied, deny, concurrent approve-vs-deny single winner (`200` vs `409`), timeout fail-closed, real `uvicorn` restart recovery, mismatched fingerprint rejected (`409`), `/audit/events` (`17` events).
 - **New Real Gap Discovered (`PG-11`):** Reviewer denial `comment` is **not** propagated into Codex hook `decision.message` (`"Control Tower decision: DENIED"`).
-- **Android SDK (`mac_arm64`):** Official `android-cli` download in progress into `/Users/madhuram/Library/Android/sdk` (see `ANDROID_ENVIRONMENT_INVENTORY.md` for live post-install status). Physical USB device remains `PHYSICAL_DEVICE_PENDING`.
+- **Android SDK & ARM64 Emulator (`EMULATOR_VERIFIED`, `PHYSICAL_DEVICE_PENDING`):**
+  - Official `mac_arm64` API 35 SDK installed at `/Users/madhuram/Library/Android/sdk` (`Hypervisor.Framework accel=0`, `22 GiB` free APFS).
+  - AVD `aixion_arm64_api35` created, booted (`~18s`), and verified with a **fresh debug APK built from `b01/codex-hook-backend` (`2851afe4`, SHA-256 `3598914ed665...`)** talking to an **authenticated** local backend (`AIXION_AUTH_ENABLED=true`).
+  - `16` real screenshots captured, 0 `AndroidRuntime:E` crashes, session persisted across `am force-stop`, exact tool-call JSON & acknowledgment gate verified.
+  - **CRITICAL BUG CAUGHT (`PG-14`):** Both **`Approve request`** and **`Reject`** returned **`HTTP 409 Conflict`** on `emulator-5554` because `b01/codex-hook-backend` requires `review_fingerprint` (`backend/app/main.py:1693-1697`) while `main`'s retained Android client (`ApprovalRepository.kt:83-86`) omits it — with silent UI error handling. Also logged `PG-12` (stale pre-login `401` on `Home → Review request`) and `PG-13` (literal `"Project"` label). See [ANDROID_EMULATOR_VERIFICATION.md](ANDROID_EMULATOR_VERIFICATION.md).
 - **No Gate Promotion:** `docs/build-scope.json` remains `B01`. `PR #208` remains draft.
 
 ---
 
 ## Founder Decisions Requested
-1. **Accept Agent 001 v0.1 (`feature/operational-supervisor-v1`)** as ready for pilot use (queue-packet handoff) or request Round 3 blind QA / specific additions.
-2. **Complete interactive Codex CLI B01 test** (real TUI prompt) and approve/deny `B01 → B02` gate promotion.
-3. Confirm whether to fix **`PG-11`** (denial comment propagation) in `B01` follow-up or defer to `B05` per roadmap.
-4. Confirm whether to authorize pushing `feature/operational-supervisor-v1` to GitHub as a draft PR (no merge).
+1. **Accept Agent 001 v0.1 (`feature/operational-supervisor-v1`)** including **Unlimited Workforce Thinking** (`governance/unlimited-workforce-principle.md`, skill #11, `WorkforcePlanner`) as ready for pilot use, or request a fresh blind Round 3 holdout evaluation.
+2. **Complete interactive Codex CLI B01 TUI test** (real prompt) and approve/deny `B01 → B02` gate promotion.
+3. **Authorize B02 `mobile/` scope** to fix **`PG-14` (CRITICAL `review_fingerprint` omission)**, **`PG-12` (stale pre-login 401)**, and **`PG-13` (project name label)** — plus decide whether **`PG-11` (denial comment propagation)** lands in B01 follow-up or B05.
+4. Confirm whether to push `feature/operational-supervisor-v1` to GitHub as a draft PR (no merge).

@@ -48,3 +48,20 @@ Install ONLY these official Google packages into `/Users/madhuram/Library/Androi
 AVD creation, boot, debug APK build, installation, and functional test matrix execute in **Wave 3** after Wave 1/2 memory-isolated steps complete.
 
 *Post-install verification results will be appended here at the end of Wave 1 Step 4.*
+
+---
+
+## 4. Verified Installed Environment (2026-12-21)
+
+- **SDK Root:** `/Users/madhuram/Library/Android/sdk` (native APFS, outside iCloud)
+- **Installed Packages (`android-cli --platform=mac_arm64` + Gradle):**
+  - `platform-tools` `37.0.3`
+  - `build-tools/35.0.0` (`35.0.0`) + `build-tools/34.0.0` (auto-installed by Gradle)
+  - `platforms/android-35` (`2.0.0`)
+  - `emulator` `37.3.10` (**`Mach-O 64-bit executable arm64`**)
+  - `system-images/android-35/google_apis/arm64-v8a` (`9.0.0`)
+- **Acceleration:** `Hypervisor.Framework OS X Version 27.0` (`accel: 0`)
+- **AVD Created:** `aixion_arm64_api35` (`~/.android/avd/aixion_arm64_api35.avd`, API 35, `arm64-v8a`, `1080×2400`, 2 GB guest RAM)
+- **Gradle:** `8.10.2` cached locally at `~/.gradle/wrapper/dists/gradle-8.10.2-bin/`
+- **Free Disk After SDK + Gradle + APK Build:** **`22 GiB` free** on `/` APFS
+- **Emulator Verification Report:** [ANDROID_EMULATOR_VERIFICATION.md](ANDROID_EMULATOR_VERIFICATION.md) (`EMULATOR_VERIFIED` with `PG-14` B02 blocker documented; `PHYSICAL_DEVICE_PENDING`).
