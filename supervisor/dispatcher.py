@@ -56,6 +56,7 @@ class QueuePacketExecutor(WorkerExecutor):
         idempotency_key: str,
         *,
         scope_contract: dict[str, Any] | None = None,
+        dispatch_receipt: dict[str, Any] | None = None,
     ) -> tuple[str, str | None]:
         packet_path = self.outbox_dir / f"{work_order['work_order_id']}.json"
         payload: dict[str, Any] = {
@@ -66,6 +67,8 @@ class QueuePacketExecutor(WorkerExecutor):
         if scope_contract is not None:
             payload["scope_contract"] = scope_contract
             payload["scope_contract_sha256"] = scope_contract.get("contract_sha256")
+        if dispatch_receipt is not None:
+            payload["dispatch_receipt"] = dispatch_receipt
         tmp = self.outbox_dir / f".{work_order['work_order_id']}.{uuid.uuid4().hex}.tmp"
         try:
             with tmp.open("x", encoding="utf-8") as fh:
@@ -347,11 +350,38 @@ class Dispatcher:
                 if effective_scope is not None and isinstance(self.executor, QueuePacketExecutor)
                 else None
             )
+            signed_receipt_envelope: dict[str, Any] | None = None
+            signing_key_id = os.environ.get("AIXION_DISPATCH_SIGNING_KEY_ID", "").strip()
+            signing_secret = os.environ.get("AIXION_DISPATCH_SIGNING_SECRET", "").strip()
+            if (
+                trusted_contract_snapshot is not None
+                and signing_key_id
+                and signing_secret
+                and approval is not None
+            ):
+                from .dispatch_receipt import build_signed_dispatch_receipt
+
+                signed_receipt_envelope = build_signed_dispatch_receipt(
+                    dispatch_id=dispatch_id,
+                    idempotency_key=idem_key,
+                    work_order_id=wo_id,
+                    work_order_payload_sha256=payload_sha,
+                    approval_id=approval.approval_id,
+                    project_id=run_record.project_name,
+                    repository=str(work_order.get("repository") or run_record.project_name),
+                    external_agent_id=str(work_order.get("external_agent_id") or run_record.agent_id),
+                    scope_contract_id=effective_scope.contract_id,
+                    scope_contract_sha256=effective_scope.compute_hash(),
+                    key_id=signing_key_id,
+                    secret=signing_secret,
+                    approval_hash_version=str(work_order.get("payload_hash_version") or "v2"),
+                )
             if trusted_contract_snapshot is not None:
                 ext_ref, artifact_path = self.executor.execute(
                     work_order,
                     idem_key,
                     scope_contract=trusted_contract_snapshot,
+                    dispatch_receipt=signed_receipt_envelope,
                 )
             else:
                 ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
