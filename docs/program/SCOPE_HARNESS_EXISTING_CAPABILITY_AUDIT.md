@@ -4,7 +4,8 @@
 - **Baseline:** `feature/operational-supervisor-v1` @ `0c05222`
 - **Working Branch:** `design/scope-harness-audit-v1`
 - **Mode:** **AUDIT & DESIGN ONLY** (no production code modified, no dependencies installed, no external repos touched)
-- **Control Tower Reference (read-only):** `/Users/madhuram/AixionLab/poket/docs/build-scope.json` (`active: "B01"`, `allowed_roots: ["backend/", "integrations/"]`)
+- **Active `aixion-agent-os` Task Gate:** `SCOPE_HARNESS_AUDIT_DESIGN` (separate from Poket's gate).
+- **Poket Control Tower Gate Reference (read-only, cross-repository):** `/Users/madhuram/AixionLab/poket/docs/build-scope.json` (`active: "B01"`, `allowed_roots: ["backend/", "integrations/"]`). Poket's `B01` gate governs only `aixion-control-tower`, not `aixion-agent-os`.
 
 ---
 
@@ -43,12 +44,13 @@
 
 ## 3. Execution Timing: Pre-Execution vs Post-Hoc
 
-| Control Point | Runs Today? | Evidence |
-| --- | --- | --- |
-| **Before Planning (`LOAD_OBJECTIVE` → `PLAN_CORRECTION`)** | **NO** | `WorkforcePlanner.plan_workforce()` accepts only free-text `objective_summary` and optional `profile_id` (`workforce_planner.py:252-259`), with no frozen Scope Contract. |
-| **Before Delegation (parent → child work package / subagent)** | **NO** | `work_packages` emitted by `workforce_planner.py:314-347` carry no inherited `allowed_paths`, `forbidden_paths`, `phase`, `max_lines`, or `exclusions`. |
-| **Before Tool Execution (pre-tool hook / policy check)** | **NO** (except Poket Codex hook) | Inside `aixion-agent-os`, `PolicyGuard` authorizes coarse action labels (`DISPATCH_WORK_ORDER`, etc.), not per-file/per-deliverable Scope Contract bounds. |
-| **After Execution (`EVALUATE` / `VERIFY`)** | **YES (horizontal paths only)** | `evaluate_project_state()` checks `changed_files_vs_base` + `dirty_files` **after** edits already occurred (`evaluator.py:206-227`). |
+| Control Point | Timing Layer | Runs Today? | Evidence |
+| --- | --- | --- | --- |
+| **Before Planning (`LOAD_OBJECTIVE` → `PLAN_CORRECTION`)** | Pre-plan | **NO** | `WorkforcePlanner.plan_workforce()` accepts only free-text `objective_summary` and optional `profile_id` (`workforce_planner.py:252-259`), with no frozen Scope Contract. |
+| **Before Delegation (parent → child work package / subagent)** | Pre-delegation | **NO** | `work_packages` emitted by `workforce_planner.py:314-347` carry no inherited `allowed_paths`, `forbidden_paths`, `phase`, `max_lines`, or `exclusions`. |
+| **Before Dispatch (`Dispatcher.dispatch`)** | **Pre-dispatch** | **PARTIAL** | `Dispatcher.dispatch()` checks `payload_sha256`, bound approval, and `project_name` (`dispatcher.py:118-154`), but does not verify work-order paths/phase against the parent `ScopeContract`. |
+| **Before Tool Execution (pre-tool hook / sandbox)** | **Pre-tool** | **NO in `aixion-agent-os`** (Poket Codex hook only) | `PolicyGuard` authorizes coarse action labels (`DISPATCH_WORK_ORDER`, etc.), not per-file/per-deliverable Scope Contract bounds. |
+| **After Execution (`EVALUATE` / `VERIFY`)** | **Post-hoc Git evaluation** | **YES (horizontal paths only)** | `evaluate_project_state()` checks `changed_files_vs_base` + `dirty_files` **after** edits already occurred (`evaluator.py:206-227`). |
 
 ---
 

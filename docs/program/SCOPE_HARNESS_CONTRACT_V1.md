@@ -26,10 +26,11 @@
   "project_name": "aixion-agent-os",
   "repo_root": "/Users/madhuram/AixionLab/aixion-agent-os",
   "base_commit_sha": "0c05222",
-  "active_gate": "B01",
+  "active_gate": "SCOPE_HARNESS_AUDIT_DESIGN",
+  "external_project_gate_ref": null,
   "phase": "AUDIT_DESIGN",
   "allowed_phase_transitions": [],
-  "mode": "READ_ONLY_DOCS",
+  "mode": "SCOPED_DOCS_WRITE",
   "deliverables": {
     "exact_files": [
       "docs/program/SCOPE_HARNESS_EXISTING_CAPABILITY_AUDIT.md",
@@ -93,20 +94,35 @@ Include **both** `allowed_paths` AND `forbidden_paths`, `exact_files`, `phase`, 
 
 ---
 
-## 3. Delegation Attenuation Rules (Deterministic, Fail-Closed)
+## 3. Safe Glob & Path Containment Semantics + Delegation Attenuation (Deterministic, Fail-Closed)
 
+### Safe Path & Glob Containment Rules
+1. Normalize every path and pattern via POSIX separators, 2-pass URL decode, Unicode `NFKC`, null-byte rejection, `posixpath.normpath`, and real symlink resolution against `repo_root` (reusing `supervisor/evaluator.py:67-115`).
+2. **Reject unsafe patterns fail-closed:** absolute paths (`/etc/...`), parent escapes (`../`), empty patterns, and unanchored root wildcards (`*`, `**`, `**/*`) when `allow_extra_files == false`.
+3. **Containment check (`child_pattern ⊆ parent_pattern`):**
+   - Exact file `f` is contained in exact file `p` iff `norm(f) == norm(p)`.
+   - Exact file `f` or directory `d/` is contained in directory prefix `p/` iff `norm(f) == p` or `norm(f).startswith(p + "/")` (segment-boundary match; `backend_evil/` is **not** inside `backend/`).
+   - A glob pattern `g` is accepted only in the form `<dir_prefix>/**` or `<dir_prefix>/*.<ext>`; `child_glob` is contained in `parent_glob` only when `child.dir_prefix` is contained in `parent.dir_prefix` and any extension filter is equal or narrower.
+   - Any ambiguous glob intersection (cannot be proven `⊆` deterministically) **fails closed** with `SCOPE_DELEGATION_VIOLATION`.
+
+### Delegation Attenuation Rules
 For any child contract `C` spawned from parent contract `P`:
 1. `C.parent_contract_id == P.contract_id`
 2. `C.project_name == P.project_name` and `realpath(C.repo_root) == realpath(P.repo_root)`
 3. `C.phase == P.phase` (unless `C.phase` is explicitly listed in `P.allowed_phase_transitions` **and** bound human approval exists)
-4. `C.active_gate == P.active_gate`
-5. Every pattern in `C.paths.allowed_paths` is contained within `P.paths.allowed_paths` (subset check after normalization)
+4. `C.active_gate == P.active_gate` (project-specific gate; Poket's `B01` gate applies only when `project_name == "aixion-control-tower"`)
+5. Every pattern in `C.paths.allowed_paths` satisfies the deterministic containment check above against `P.paths.allowed_paths`
 6. Every pattern in `P.paths.forbidden_paths` is retained in `C.paths.forbidden_paths` (superset check)
 7. Every file in `C.deliverables.exact_files` is in `P.deliverables.exact_files` (when `P.deliverables.allow_extra_files == false`)
 8. Every numeric limit in `C.depth_limits` and `C.budget` is `<=` parent's remaining limit
 9. **Forbidden always wins** over allowed, matching `skills/supervisor/scope-drift-detection/SKILL.md:48`
 
 Any violation produces `SCOPE_DELEGATION_VIOLATION` and blocks delegation before worker launch.
+
+### Enforcement Layer Distinction
+- **Pre-dispatch (`Dispatcher.dispatch()`):** Blocks out-of-scope work orders *before* claiming or invoking an executor.
+- **Pre-tool (agent/hook layer, e.g. Poket Codex `PermissionRequest` hook):** Blocks out-of-scope individual tool calls *before* file mutation. Not yet wired inside `aixion-agent-os`.
+- **Post-hoc Git evaluation (`evaluate_project_state()`):** Detects horizontal, vertical, and phase violations *after* edits exist in Git diff / working tree.
 
 ---
 
