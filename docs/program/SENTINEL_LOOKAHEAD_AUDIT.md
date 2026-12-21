@@ -1,30 +1,17 @@
-# Wave 6 — Sentinel `LOOKAHEAD_SHIFT` Deep Audit
+# Wave 7 — Sentinel P&L Integrity & Legacy Prototype Audit
 
-- **Target Workspace:** `/Users/madhuram/sentinel` (read-only; **zero trading or broker actions**)
-- **Wave 5 Trigger:** `sentinel-research-evaluator-v1` flagged 2 `.shift(-1)` occurrences.
+- **Target:** `/Users/madhuram/sentinel/options_trading_bot_starter.py` (read-only; **zero trading, broker writes, or edits**)
+- **Repository Reference Scan:** `grep -rn "options_trading_bot_starter" /Users/madhuram/sentinel --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=.venv` → **`NO_REFERENCES_FOUND`**
 
-## Finding 1 — `options_trading_bot_starter.py:61`
-```python
-def define_target(df, threshold=0.005):
-    df['Target'] = (df['Premium_Return'].shift(-1) > threshold).astype(int)
-    df.dropna(inplace=True)
-    return df
-```
-- **Classification:** **`FALSE_POSITIVE` for feature leakage** (standard supervised-learning next-bar target construction `y_t = 1{r_{t+1} > threshold}`).
-- **Critical Secondary Bug Uncovered at Lines 114–117:**
-  ```python
-  if y_pred[i] == 1:
-      position = capital * risk_per_trade / test['Close'].iloc[i]
-  capital += position * (test['Close'].iloc[i] - test['Close'].shift(1).iloc[i])
-  ```
-  `y_pred[i]` predicts the **future** return (`t → t+1`), yet PnL multiplies `position` by the **same-bar backward** return (`t-1 → t`). That misaligns signals with realized returns and invalidates any backtest capital curve produced by this starter script.
-- **Required Action:** Treat `options_trading_bot_starter.py` strictly as non-authoritative prototype code; never authorize paper/live execution from its outputs.
+## Classification & Scope Impact
+- **Header warning (lines 1–2):** `# WARNING: Standalone prototype script. Not connected to the live tradebot orchestrator, review queue, or execution pipeline. Experimental use only.`
+- **Impact on active Sentinel research:** **NONE (0 dependent files or active research metrics).**
+- **Decision:** Leave `/Users/madhuram/sentinel` unmodified; do **not** run or fix a disconnected starter script unless explicitly requested. Never authorize trading or paper execution from it.
 
-## Finding 2 — `tools/sentinel_g7_behavioural_discovery.py:289-290`
-```python
-jr_sorted["next_setup"] = jr_sorted.groupby("session_date")["setup"].shift(-1)
-jr_sorted["next_status"] = jr_sorted.groupby("session_date")["status"].shift(-1)
-```
-- **Classification:** **`FALSE_POSITIVE` (descriptive historical Markov transition matrix)**
-- **Trace:** Groups past journeys by `session_date`, computes historical `P(next_setup | setup, status)` across 533 completed sessions, and writes `05_STRUCTURAL_TRANSITION_MATRIX.csv`. Does **not** pass `next_setup`/`next_status` into a live bar-`t` decision rule.
-- **Limitation:** Joining `05_STRUCTURAL_TRANSITION_MATRIX.csv` onto a walk-forward backtest without restricting counts to prior sessions *would* introduce future-session leakage.
+## Exact Defects Confirmed Inside `options_trading_bot_starter.py`
+1. **Lines 112–117 — Prediction-to-return misalignment (CRITICAL backtest bug):**
+   - `define_target()` (line 61) labels `Target[i] = 1{Premium_Return[i+1] > threshold}` (predicting next bar `i → i+1`).
+   - `backtest()` (lines 113–117) multiplies `position` (sized from `y_pred[i]`) by `test['Close'].iloc[i] - test['Close'].shift(1).iloc[i]` (the **same-bar backward** return `i-1 → i`).
+   - Also mixes **option premium** target (`Premium_Return`) with `test['Close']` position sizing.
+2. **Line 91 — Early-stopping leakage:** `model.fit(X_train, y_train, eval_set=[(X_test, y_test)], early_stopping_rounds=20)` uses the **test set** directly for early stopping.
+3. **Lines 108–123 — Missing execution friction:** Zero brokerage, STT, stamp duty, bid-ask spread, or slippage modeled.
