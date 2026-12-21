@@ -94,7 +94,23 @@ class LocalPoketHTTPExecutor(WorkerExecutor):
         self.bearer_token = bearer_token
         self.timeout = timeout
 
-    def execute(self, work_order: dict[str, Any], idempotency_key: str) -> tuple[str, str | None]:
+    def execute(
+        self,
+        work_order: dict[str, Any],
+        idempotency_key: str,
+        *,
+        signed_receipt_envelope: dict[str, Any] | None = None,
+    ) -> tuple[str, str | None]:
+        if signed_receipt_envelope is not None:
+            task = deliver_receipt_to_control_tower(
+                base_url=self.base_url,
+                signed_receipt_envelope=signed_receipt_envelope,
+                bearer_token=self.bearer_token,
+                title=str(work_order.get("title") or "Governed dispatched task"),
+                goal=str(work_order.get("summary") or "Execute approved work order within frozen Scope Contract."),
+                timeout=self.timeout,
+            )
+            return f"task:{task['id']}", None
         url = f"{self.base_url}/api/agent-tasks"
         body = json.dumps({
             "idempotency_key": idempotency_key,
@@ -110,6 +126,50 @@ class LocalPoketHTTPExecutor(WorkerExecutor):
                 return f"http:{resp.status}:{resp_body[:60]}", None
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Poket loopback API unreachable at {url}: {exc}") from exc
+
+
+def deliver_receipt_to_control_tower(
+    *,
+    base_url: str,
+    signed_receipt_envelope: dict[str, Any],
+    bearer_token: str | None = None,
+    title: str = "Governed dispatched task",
+    goal: str = "Execute approved work order within frozen Scope Contract.",
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """POST a signed DispatchReceiptV1 envelope to Control Tower /agents/tasks/from-dispatch.
+
+    Returns the authoritative persisted AgentTask JSON dict containing the created task `id`.
+    Fails closed (raises RuntimeError) on any transport, HTTP, or malformed-response failure.
+    Never creates an ungoverned fallback task.
+    """
+    if not base_url.startswith(("http://127.0.0.1", "http://localhost")):
+        raise ValueError("deliver_receipt_to_control_tower only allows loopback endpoints.")
+    url = f"{base_url.rstrip('/')}/agents/tasks/from-dispatch"
+    body = json.dumps({
+        "receipt": signed_receipt_envelope["receipt"],
+        "key_id": signed_receipt_envelope["key_id"],
+        "signature": signed_receipt_envelope["signature"],
+        "title": title,
+        "goal": goal,
+    }).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status not in {200, 201}:
+                raise RuntimeError(f"Control Tower returned unexpected HTTP {resp.status}.")
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"Control Tower rejected dispatch receipt (HTTP {exc.code}): {detail}") from exc
+    except (urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Control Tower dispatch delivery failed at {url}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"].strip():
+        raise RuntimeError("Control Tower response missing valid governed task id.")
+    return data
 
 
 _DISPATCH_LOCKS_GUARD = threading.Lock()
@@ -354,7 +414,7 @@ class Dispatcher:
             signing_key_id = os.environ.get("AIXION_DISPATCH_SIGNING_KEY_ID", "").strip()
             signing_secret = os.environ.get("AIXION_DISPATCH_SIGNING_SECRET", "").strip()
             if (
-                trusted_contract_snapshot is not None
+                effective_scope is not None
                 and signing_key_id
                 and signing_secret
                 and approval is not None
@@ -382,6 +442,12 @@ class Dispatcher:
                     idem_key,
                     scope_contract=trusted_contract_snapshot,
                     dispatch_receipt=signed_receipt_envelope,
+                )
+            elif signed_receipt_envelope is not None and isinstance(self.executor, LocalPoketHTTPExecutor):
+                ext_ref, artifact_path = self.executor.execute(
+                    work_order,
+                    idem_key,
+                    signed_receipt_envelope=signed_receipt_envelope,
                 )
             else:
                 ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
