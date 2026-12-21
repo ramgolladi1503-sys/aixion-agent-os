@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -92,6 +93,20 @@ class LocalPoketHTTPExecutor(WorkerExecutor):
             raise RuntimeError(f"Poket loopback API unreachable at {url}: {exc}") from exc
 
 
+_DISPATCH_LOCKS_GUARD = threading.Lock()
+_DISPATCH_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _dispatch_lock_for(db_path: Path, idem_key: str) -> threading.Lock:
+    key = (str(db_path.resolve()), idem_key)
+    with _DISPATCH_LOCKS_GUARD:
+        lock = _DISPATCH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DISPATCH_LOCKS[key] = lock
+        return lock
+
+
 class Dispatcher:
     """Enforces bound approval and atomic idempotency before calling any WorkerExecutor."""
 
@@ -135,54 +150,70 @@ class Dispatcher:
             )
             raise DispatchDeniedError(decision.reason)
 
-        # 2. Idempotency check — never repeat a previously dispatched external action after crash/resume.
+        # 2. Idempotency check & atomic single-flight execution — never repeat a dispatched external action.
         idem_key = sha256_json({
             "run_id": run_id,
             "work_order_id": wo_id,
             "payload_sha256": payload_sha,
             "executor": self.executor.executor_name,
         })
-        existing = self.store.get_existing_dispatch(idem_key)
-        if existing is not None:
-            replayed = DispatchReceipt(
-                dispatch_id=existing.dispatch_id,
-                idempotency_key=existing.idempotency_key,
-                run_id=existing.run_id,
-                work_order_id=existing.work_order_id,
-                payload_sha256=existing.payload_sha256,
-                executor_name=existing.executor_name,
-                handoff_mode=existing.handoff_mode,
-                status="REPLAYED_NOOP",
-                external_ref=existing.external_ref,
-                artifact_path=existing.artifact_path,
-                dispatched_at=existing.dispatched_at,
-            )
-            self.store.record_audit(run_id, "DISPATCH_IDEMPOTENT_NOOP", "dispatcher", {"idempotency_key": idem_key})
-            return replayed
+        lock = _dispatch_lock_for(self.store.db_path, idem_key)
+        with lock:
+            existing = self.store.get_existing_dispatch(idem_key)
+            if existing is not None:
+                replayed = DispatchReceipt(
+                    dispatch_id=existing.dispatch_id,
+                    idempotency_key=existing.idempotency_key,
+                    run_id=existing.run_id,
+                    work_order_id=existing.work_order_id,
+                    payload_sha256=existing.payload_sha256,
+                    executor_name=existing.executor_name,
+                    handoff_mode=existing.handoff_mode,
+                    status="REPLAYED_NOOP",
+                    external_ref=existing.external_ref,
+                    artifact_path=existing.artifact_path,
+                    dispatched_at=existing.dispatched_at,
+                )
+                self.store.record_audit(run_id, "DISPATCH_IDEMPOTENT_NOOP", "dispatcher", {"idempotency_key": idem_key})
+                return replayed
 
-        # 3. Execute once and persist receipt atomically.
-        ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
-        receipt = DispatchReceipt(
-            dispatch_id=f"DSP-{uuid.uuid4().hex[:8].upper()}",
-            idempotency_key=idem_key,
-            run_id=run_id,
-            work_order_id=wo_id,
-            payload_sha256=payload_sha,
-            executor_name=self.executor.executor_name,
-            handoff_mode=self.executor.handoff_mode,
-            status="DISPATCHED",
-            external_ref=ext_ref,
-            artifact_path=artifact_path,
-        )
-        inserted = self.store.record_dispatch_atomic(receipt)
-        if not inserted:
-            existing_after = self.store.get_existing_dispatch(idem_key)
-            if existing_after is not None:
-                return existing_after
-        self.store.record_audit(
-            run_id,
-            "DISPATCH_EXECUTED",
-            self.executor.executor_name,
-            {"dispatch_id": receipt.dispatch_id, "external_ref": ext_ref, "handoff_mode": receipt.handoff_mode},
-        )
-        return receipt
+            # 3. Execute once and persist receipt atomically.
+            ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
+            receipt = DispatchReceipt(
+                dispatch_id=f"DSP-{uuid.uuid4().hex[:8].upper()}",
+                idempotency_key=idem_key,
+                run_id=run_id,
+                work_order_id=wo_id,
+                payload_sha256=payload_sha,
+                executor_name=self.executor.executor_name,
+                handoff_mode=self.executor.handoff_mode,
+                status="DISPATCHED",
+                external_ref=ext_ref,
+                artifact_path=artifact_path,
+            )
+            inserted = self.store.record_dispatch_atomic(receipt)
+            if not inserted:
+                existing_after = self.store.get_existing_dispatch(idem_key)
+                if existing_after is not None:
+                    replayed = DispatchReceipt(
+                        dispatch_id=existing_after.dispatch_id,
+                        idempotency_key=existing_after.idempotency_key,
+                        run_id=existing_after.run_id,
+                        work_order_id=existing_after.work_order_id,
+                        payload_sha256=existing_after.payload_sha256,
+                        executor_name=existing_after.executor_name,
+                        handoff_mode=existing_after.handoff_mode,
+                        status="REPLAYED_NOOP",
+                        external_ref=existing_after.external_ref,
+                        artifact_path=existing_after.artifact_path,
+                        dispatched_at=existing_after.dispatched_at,
+                    )
+                    self.store.record_audit(run_id, "DISPATCH_IDEMPOTENT_NOOP", "dispatcher", {"idempotency_key": idem_key})
+                    return replayed
+            self.store.record_audit(
+                run_id,
+                "DISPATCH_EXECUTED",
+                self.executor.executor_name,
+                {"dispatch_id": receipt.dispatch_id, "external_ref": ext_ref, "handoff_mode": receipt.handoff_mode},
+            )
+            return receipt

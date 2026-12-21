@@ -64,16 +64,28 @@ def select_skills_for_state(state_name: str, findings: list[DefectFinding] | Non
     return selected
 
 
+import posixpath
+
+
+def _normalize_repo_path(path: str) -> str:
+    raw = (path or "").replace("\\", "/")
+    norm = posixpath.normpath(raw)
+    if norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
 def _path_in_allowed(path: str, allowed_roots: list[str]) -> bool:
     if not allowed_roots:
         return True
-    norm = path.lstrip("./")
+    norm = _normalize_repo_path(path)
+    if norm in {"", ".", ".."} or norm.startswith("../") or norm.startswith("/"):
+        return False
     for root in allowed_roots:
-        r = root.lstrip("./")
-        if r.endswith("/"):
-            if norm.startswith(r):
-                return True
-        elif norm == r or norm.startswith(r + "/"):
+        r = _normalize_repo_path(root).rstrip("/")
+        if r.startswith("../") or r.startswith("/"):
+            continue
+        if norm == r or norm.startswith(r + "/"):
             return True
     return False
 
@@ -157,7 +169,11 @@ def evaluate_project_state(
         ]))
         out_of_scope = [
             f for f in inspected_paths
-            if not f.startswith("docs/evidence/") and not _path_in_allowed(f, objective.allowed_paths)
+            if not (
+                (norm_f := _normalize_repo_path(f)).startswith("docs/evidence/")
+                and not norm_f.startswith("../")
+            )
+            and not _path_in_allowed(f, objective.allowed_paths)
         ]
         if out_of_scope:
             add_finding(

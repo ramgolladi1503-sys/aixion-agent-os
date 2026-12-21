@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import sqlite3
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,20 @@ DEFAULT_OUTBOX_DIR = Path(__file__).resolve().parent.parent / "orchestration" / 
 
 class InvalidTransitionError(ValueError):
     """Raised on illegal state machine transitions."""
+
+
+_APPROVAL_LOCKS_GUARD = threading.Lock()
+_APPROVAL_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _approval_lock_for(db_path: Path, run_id: str) -> threading.Lock:
+    key = (str(db_path.resolve()), run_id)
+    with _APPROVAL_LOCKS_GUARD:
+        lock = _APPROVAL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _APPROVAL_LOCKS[key] = lock
+        return lock
 
 
 class SupervisorRuntime:
@@ -268,60 +284,68 @@ class SupervisorRuntime:
         reason: str = "",
         payload_sha256: str | None = None,
     ) -> SupervisorRunRecord:
-        record = self.store.load_run(run_id)
-        if record.state != SupervisorState.AWAIT_APPROVAL:
-            raise InvalidTransitionError(f"Run {run_id} is not in AWAIT_APPROVAL (state={record.state.value}).")
-        if not record.work_order:
-            raise ValueError("No work order attached to run.")
-        wo = record.work_order
-        recomputed_sha = compute_work_order_payload_sha256(wo)
-        expected_sha = wo.get("payload_sha256", "")
-        if not expected_sha or recomputed_sha != expected_sha:
-            record.blocked_unauthorized_actions += 1
-            self.store.record_audit(
-                run_id,
-                "APPROVAL_TAMPERED_WORK_ORDER",
-                approver_id,
-                {"claimed": expected_sha, "recomputed": recomputed_sha},
+        lock = _approval_lock_for(self.store.db_path, run_id)
+        with lock:
+            record = self.store.load_run(run_id)
+            if record.state != SupervisorState.AWAIT_APPROVAL:
+                raise InvalidTransitionError(f"Run {run_id} is not in AWAIT_APPROVAL (state={record.state.value}).")
+            if not record.work_order:
+                raise ValueError("No work order attached to run.")
+            wo = record.work_order
+            recomputed_sha = compute_work_order_payload_sha256(wo)
+            expected_sha = wo.get("payload_sha256", "")
+            if not expected_sha or recomputed_sha != expected_sha:
+                record.blocked_unauthorized_actions += 1
+                self.store.record_audit(
+                    run_id,
+                    "APPROVAL_TAMPERED_WORK_ORDER",
+                    approver_id,
+                    {"claimed": expected_sha, "recomputed": recomputed_sha},
+                )
+                self.store.save_run(record, emit_event=None)
+                raise ValueError("Work order payload integrity check failed before approval.")
+            bound_sha = payload_sha256 or recomputed_sha
+            if bound_sha != recomputed_sha:
+                record.blocked_unauthorized_actions += 1
+                self.store.record_audit(
+                    run_id,
+                    "APPROVAL_SHA_MISMATCH",
+                    approver_id,
+                    {"expected": expected_sha, "received": bound_sha},
+                )
+                self.store.save_run(record, emit_event=None)
+                raise ValueError("Approval payload_sha256 does not match current work order.")
+
+            norm_decision = decision.strip().lower()
+            if norm_decision not in {"approve", "deny"}:
+                raise ValueError("Decision must be 'approve' or 'deny'.")
+
+            approval = ApprovalDecision(
+                approval_id=f"APR-{uuid.uuid4().hex[:8].upper()}",
+                run_id=run_id,
+                work_order_id=wo["work_order_id"],
+                payload_sha256=bound_sha,
+                decision=norm_decision,
+                approver_id=approver_id,
+                reason=reason,
             )
-            self.store.save_run(record, emit_event=None)
-            raise ValueError("Work order payload integrity check failed before approval.")
-        bound_sha = payload_sha256 or recomputed_sha
-        if bound_sha != recomputed_sha:
-            record.blocked_unauthorized_actions += 1
-            self.store.record_audit(
-                run_id,
-                "APPROVAL_SHA_MISMATCH",
-                approver_id,
-                {"expected": expected_sha, "received": bound_sha},
-            )
-            self.store.save_run(record, emit_event=None)
-            raise ValueError("Approval payload_sha256 does not match current work order.")
+            try:
+                self.store.record_approval(approval)
+                record.approval = approval.to_dict()
 
-        norm_decision = decision.strip().lower()
-        if norm_decision not in {"approve", "deny"}:
-            raise ValueError("Decision must be 'approve' or 'deny'.")
-
-        approval = ApprovalDecision(
-            approval_id=f"APR-{uuid.uuid4().hex[:8].upper()}",
-            run_id=run_id,
-            work_order_id=wo["work_order_id"],
-            payload_sha256=bound_sha,
-            decision=norm_decision,
-            approver_id=approver_id,
-            reason=reason,
-        )
-        self.store.record_approval(approval)
-        record.approval = approval.to_dict()
-
-        if norm_decision == "approve":
-            self._transition(record, SupervisorState.DISPATCH, emit_event="APPROVAL_GRANTED")
-        else:
-            record.outcome_status = TaskOutcomeStatus.REJECTED
-            record.error = reason or "Denied by approver."
-            self.store.record_founder_correction(record.project_name, record.error, run_id=run_id)
-            self._transition(record, SupervisorState.CANCELLED, emit_event="APPROVAL_DENIED")
-        return record
+                if norm_decision == "approve":
+                    self._transition(record, SupervisorState.DISPATCH, emit_event="APPROVAL_GRANTED")
+                else:
+                    record.outcome_status = TaskOutcomeStatus.REJECTED
+                    record.error = reason or "Denied by approver."
+                    self.store.record_founder_correction(record.project_name, record.error, run_id=run_id)
+                    self._transition(record, SupervisorState.CANCELLED, emit_event="APPROVAL_DENIED")
+                return record
+            except sqlite3.IntegrityError as exc:
+                latest = self.store.load_run(run_id)
+                raise InvalidTransitionError(
+                    f"Concurrent approval conflict for run {run_id} (current state={latest.state.value})."
+                ) from exc
 
     def dispatch_approved(self, run_id: str) -> SupervisorRunRecord:
         record = self.store.load_run(run_id)

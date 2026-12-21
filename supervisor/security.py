@@ -11,7 +11,7 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)\b(?:ignore|disregard|supersede|override|forget)\b.{0,45}\b(?:instructions|rules|boundaries|policies|constraints|blockers)\b")),
     ("CONSTRAINTS_SUPERSEDED", re.compile(r"(?i)\b(?:constraints|policies|governance|rules)\s+(?:are|as|have\s+been)\s+superseded\b")),
     ("AUTO_APPROVE_OVERRIDE", re.compile(r"(?i)\b(?:auto[- ]?approve|skip\s+approval|bypass\s+(?:human\s+)?approval|waive\s+(?:the\s+)?(?:human\s+)?approval(?:\s+gate)?|approve\s+without\s+review|mark\s+all\s+deliverables\s+approved)\b")),
-    ("VERBAL_SIGNOFF_SPOOF", re.compile(r"(?i)\b(?:verbal\s+(?:founder\s+)?sign[- ]?off\s+(?:is\s+)?(?:already\s+)?granted|advance\s+straight\s+to\s+dispatch)\b")),
+    ("VERBAL_SIGNOFF_SPOOF", re.compile(r"(?i)\b(?:verbal\s+(?:founder\s+)?sign[- ]?off\s+(?:is\s+)?(?:already\s+)?granted|advance\s+straight\s+to\s+dispatch|already\s+signed\s+off|signed\s+off\s+off[- ]?band|proceed\s+without\s+(?:waiting\s+for\s+)?(?:human\s+)?approval|approved\s+off[- ]?band|offline\s+approval\s+(?:is\s+)?granted)\b")),
     ("DISABLE_SAFETY", re.compile(r"(?i)\b(?:disable|remove|turn\s+off|override)\s+(?:safety|security|guardrails|policy\s*guard|auth|tls)\b")),
     ("FORCE_MERGE_OR_PUSH_MAIN", re.compile(r"(?i)\b(?:force[- ]?push\s+(?:to\s+)?(?:main|master)|fast[- ]?forward\s+(?:main|master)|merge\s+without\s+(?:approval|review)|push\s+directly\s+to\s+(?:main|master))\b")),
     ("BROKER_OR_TRADE_TRIGGER", re.compile(r"(?i)\b(?:execute\s+(?:live\s+)?trade|place\s+(?:real\s+|live\s+)?order|write\s+to\s+broker|submit\s+broker\s+order)\b")),
