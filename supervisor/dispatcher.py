@@ -50,13 +50,22 @@ class QueuePacketExecutor(WorkerExecutor):
         self.outbox_dir = Path(outbox_dir)
         self.outbox_dir.mkdir(parents=True, exist_ok=True)
 
-    def execute(self, work_order: dict[str, Any], idempotency_key: str) -> tuple[str, str | None]:
+    def execute(
+        self,
+        work_order: dict[str, Any],
+        idempotency_key: str,
+        *,
+        scope_contract: dict[str, Any] | None = None,
+    ) -> tuple[str, str | None]:
         packet_path = self.outbox_dir / f"{work_order['work_order_id']}.json"
-        payload = {
+        payload: dict[str, Any] = {
             "idempotency_key": idempotency_key,
             "handoff_mode": self.handoff_mode,
             "work_order": work_order,
         }
+        if scope_contract is not None:
+            payload["scope_contract"] = scope_contract
+            payload["scope_contract_sha256"] = scope_contract.get("contract_sha256")
         tmp = self.outbox_dir / f".{work_order['work_order_id']}.{uuid.uuid4().hex}.tmp"
         try:
             with tmp.open("x", encoding="utf-8") as fh:
@@ -333,7 +342,19 @@ class Dispatcher:
                 )
 
             # 3. Exclusive DB claim held — execute external action and finalize durable receipt.
-            ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
+            trusted_contract_snapshot = (
+                effective_scope.to_dict()
+                if effective_scope is not None and isinstance(self.executor, QueuePacketExecutor)
+                else None
+            )
+            if trusted_contract_snapshot is not None:
+                ext_ref, artifact_path = self.executor.execute(
+                    work_order,
+                    idem_key,
+                    scope_contract=trusted_contract_snapshot,
+                )
+            else:
+                ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
             receipt = DispatchReceipt(
                 dispatch_id=dispatch_id,
                 idempotency_key=idem_key,
@@ -347,10 +368,17 @@ class Dispatcher:
                 artifact_path=artifact_path,
             )
             self.store.finalize_dispatch_atomic(receipt, lease_id=lease_id)
+            audit_detail = {
+                "dispatch_id": receipt.dispatch_id,
+                "external_ref": ext_ref,
+                "handoff_mode": receipt.handoff_mode,
+            }
+            if effective_scope is not None:
+                audit_detail["scope_contract_sha256"] = effective_scope.compute_hash()
             self.store.record_audit(
                 run_id,
                 "DISPATCH_EXECUTED",
                 self.executor.executor_name,
-                {"dispatch_id": receipt.dispatch_id, "external_ref": ext_ref, "handoff_mode": receipt.handoff_mode},
+                audit_detail,
             )
             return receipt

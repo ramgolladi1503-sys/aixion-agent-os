@@ -764,6 +764,24 @@ class TestScopeHarnessV1(unittest.TestCase):
             events = [e["event_type"] for e in store.get_audit_events("SUP-V2-37")]
             self.assertIn("DISPATCH_IDEMPOTENT_NOOP", events)
 
+    def test_sh_t38_queue_packet_carries_verified_scope_contract_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            c, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-38", "WO-V2-38")
+            receipt = disp.dispatch("SUP-V2-38", wo)
+            replay = disp.dispatch("SUP-V2-38", wo)
+            self.assertEqual(receipt.status, "DISPATCHED")
+            self.assertEqual(replay.status, "REPLAYED_NOOP")
+            packet = json.loads(Path(receipt.artifact_path).read_text(encoding="utf-8"))
+            self.assertEqual(packet["scope_contract_sha256"], c.contract_sha256)
+            self.assertEqual(packet["scope_contract"]["contract_sha256"], c.contract_sha256)
+            self.assertEqual(packet["scope_contract"]["exact_files"], c.exact_files)
+            self.assertEqual(packet["work_order"]["payload_sha256"], wo["payload_sha256"])
+            self.assertEqual(
+                ScopeContract.from_dict(packet["scope_contract"]).compute_hash(),
+                c.contract_sha256,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
