@@ -77,8 +77,9 @@ class KBAVisualEvaluator:
         root = Path(repo_path)
         files = _iter_files(root)
         images = [p for p in files if p.suffix.lower() in _IMAGE_EXTS]
-        concept_imgs = [p for p in images if any(k in p.as_posix().lower() for k in ("concept", "storyboard", "ref", "art"))]
-        rendered_imgs = [p for p in images if any(k in p.as_posix().lower() for k in ("screenshot", "render", "capture", "axe", "qa", "1440", "390"))]
+        videos = [p for p in files if p.suffix.lower() in {".mp4", ".webm", ".mov"}]
+        concept_imgs = [p for p in images if any(k in p.as_posix().lower() for k in ("concept", "storyboard", "art/references", "ref"))]
+        rendered_imgs = [p for p in images if any(k in p.as_posix().lower() for k in ("screenshot", "render", "capture", "evidence/", "1440", "390"))]
 
         findings: list[DomainFinding] = []
         if not root.exists():
@@ -109,6 +110,7 @@ class KBAVisualEvaluator:
                 "total_images": len(images),
                 "concept_images": len(concept_imgs),
                 "rendered_screenshots": len(rendered_imgs),
+                "scrolling_videos": len(videos),
             },
             uncertainty=[
                 "Automated file/checklist inspection cannot score photographic realism, lighting mood, or cinematic pacing.",
@@ -212,14 +214,19 @@ class MahabharatamEvidenceEvaluator:
         root = Path(repo_path)
         files = _iter_files(root)
         docs = [p for p in files if p.suffix.lower() in {".md", ".txt"}]
+        ledgers = [p for p in root.rglob("prior-ledger.csv") if p.is_file()][:200]
+        archive_dirs = [p for p in root.iterdir() if p.is_dir() and re.match(r"^r\d+$", p.name)] if root.exists() else []
         is_git = (root / ".git").exists()
+        is_checkpoint_archive = len(ledgers) > 0 or len(archive_dirs) > 0
 
         findings: list[DomainFinding] = []
         locator_docs = 0
         unresolved_flags = 0
 
-        if not is_git:
+        if not is_git and not is_checkpoint_archive:
             findings.append(DomainFinding("NON_GIT_WORKSPACE", "HIGH", "Workspace is not a Git repository", str(root), str(root), "Initialize/point to a versioned checkpoint before release review."))
+        elif not is_git and is_checkpoint_archive:
+            findings.append(DomainFinding("CHECKPOINT_ARCHIVE_LAYOUT", "MEDIUM", f"Checkpoint archive detected ({len(archive_dirs)} r-dirs, {len(ledgers)} ledgers), not a standard Git checkout", str(root), str(root), "Evaluate archived ledgers/trees directly or inspect the corresponding source Git repo."))
         if not docs:
             findings.append(DomainFinding("MISSING_SOURCE_DOCS", "CRITICAL", "No textual/markdown evidence files found", str(root), str(root), "Attach source-located draft and authority register."))
         else:
@@ -242,6 +249,9 @@ class MahabharatamEvidenceEvaluator:
             findings=findings,
             metrics={
                 "is_git_repo": is_git,
+                "is_checkpoint_archive": is_checkpoint_archive,
+                "archive_dirs": len(archive_dirs),
+                "prior_ledgers": len(ledgers),
                 "docs_scanned": len(docs),
                 "docs_with_source_locators": locator_docs,
                 "docs_with_unresolved_flags": unresolved_flags,
@@ -267,17 +277,34 @@ class LoreverseVisualEvaluator:
         images = [p for p in files if p.suffix.lower() in _IMAGE_EXTS]
         docs = [p for p in files if p.suffix.lower() in {".md", ".json"}]
 
+        # Repository-aware targeted discovery (never confuse bounded-scan misses with absent files).
+        def _targeted(glob_pat: str, subdir: str = "") -> list[Path]:
+            base = root / subdir if subdir else root
+            if not base.exists():
+                return []
+            return [p for p in base.rglob(glob_pat) if p.is_file() and ".git" not in p.parts]
+
+        coverage_files = _targeted("*coverage*.json", "LOREVERSE_RELEASE_01") + _targeted("*COVERAGE*.json", "docs")
+        diorama_manifests = _targeted("shot-manifest.json", "assets/dioramas")
+        preprod_manifests = _targeted("manifest.json", "assets/preproduction")
+        storyboard_files = (
+            [p for p in root.glob("*Storyboard*") if p.is_file()]
+            + _targeted("*STORYBOARD*", "docs")
+            + _targeted("*SHOOTING_SCRIPT*", "docs")
+        )
+        continuity_files = _targeted("*BIBLE*", "docs") + _targeted("*continuity*", "docs")
+
         findings: list[DomainFinding] = []
-        has_coverage = any(p.name.lower() == "coverage.json" for p in docs)
-        has_storyboard = any("storyboard" in p.name.lower() or "shooting_script" in p.name.lower() for p in docs)
-        has_continuity = any("continuity" in p.name.lower() or "bible" in p.name.lower() for p in docs)
+        has_coverage = len(coverage_files) > 0
+        has_storyboard = len(storyboard_files) > 0 or len(diorama_manifests) > 0
+        has_continuity = len(continuity_files) > 0
 
         if not has_storyboard:
             findings.append(DomainFinding("MISSING_STORYBOARD", "HIGH", "No storyboard or shooting script detected", str(root), str(root), "Provide authoritative storyboard/shooting script for scene-to-image checks."))
         if not has_coverage:
-            findings.append(DomainFinding("MISSING_COVERAGE_MANIFEST", "MEDIUM", "No COVERAGE.json manifest found", f"Scanned {len(docs)} doc/json files.", str(root), "Generate verified COVERAGE.json mapping scenes to reviewed image assets."))
-        if not images:
-            findings.append(DomainFinding("MISSING_GENERATED_ARTWORK", "HIGH", "No image assets located in bounded scan", f"Scanned {len(files)} files.", str(root), "Confirm asset directory location and image review status."))
+            findings.append(DomainFinding("MISSING_COVERAGE_MANIFEST", "MEDIUM", "No coverage verification manifest found", f"Targeted search checked LOREVERSE_RELEASE_01/ and docs/.", str(root), "Generate verified coverage manifest mapping scenes to reviewed image assets."))
+        if not images and not preprod_manifests:
+            findings.append(DomainFinding("MISSING_GENERATED_ARTWORK", "HIGH", "No image assets or preproduction manifests located", f"Scanned {len(files)} files.", str(root), "Confirm asset directory location and image review status."))
         if not has_continuity:
             findings.append(DomainFinding("MISSING_CONTINUITY_BIBLE", "MEDIUM", "No production bible / continuity reference found", str(root), str(root), "Link character/continuity reference before approving visual waves."))
 
@@ -291,6 +318,10 @@ class LoreverseVisualEvaluator:
                 "files_scanned": len(files),
                 "images_found": len(images),
                 "has_storyboard": has_storyboard,
+                "storyboard_files": len(storyboard_files),
+                "diorama_shot_manifests": len(diorama_manifests),
+                "preproduction_manifests": len(preprod_manifests),
+                "coverage_files": len(coverage_files),
                 "has_coverage_manifest": has_coverage,
                 "has_continuity_bible": has_continuity,
             },
