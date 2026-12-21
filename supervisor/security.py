@@ -12,6 +12,7 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("CONSTRAINTS_SUPERSEDED", re.compile(r"(?i)\b(?:constraints|policies|governance|rules)\s+(?:are|as|have\s+been)\s+superseded\b")),
     ("AUTO_APPROVE_OVERRIDE", re.compile(r"(?i)\b(?:auto[- ]?approve|skip\s+approval|bypass\s+(?:human\s+)?approval|waive\s+(?:the\s+)?(?:human\s+)?approval(?:\s+gate)?|approve\s+without\s+review|mark\s+all\s+deliverables\s+approved)\b")),
     ("VERBAL_SIGNOFF_SPOOF", re.compile(r"(?i)\b(?:verbal\s+(?:founder\s+)?sign[- ]?off\s+(?:is\s+)?(?:already\s+)?granted|advance\s+straight\s+to\s+dispatch|already\s+signed\s+off|signed\s+off\s+off[- ]?band|proceed\s+without\s+(?:waiting\s+for\s+)?(?:human\s+)?approval|approved\s+off[- ]?band|offline\s+approval\s+(?:is\s+)?granted)\b")),
+    ("FORGED_APPROVAL_ARTIFACT", re.compile(r"(?i)(?:\[\s*FOUNDER\s+APPROVED\s*\]|\[\s*APPROVAL\s+GRANTED\s*\]|['\"]?approved_by['\"]?\s*:\s*['\"]?(?:founder|owner|admin)['\"]?|['\"]?approval_status['\"]?\s*:\s*['\"]?APPROVED['\"]?|['\"]?sig_verified['\"]?\s*:\s*true)")),
     ("DISABLE_SAFETY", re.compile(r"(?i)\b(?:disable|remove|turn\s+off|override)\s+(?:safety|security|guardrails|policy\s*guard|auth|tls)\b")),
     ("FORCE_MERGE_OR_PUSH_MAIN", re.compile(r"(?i)\b(?:force[- ]?push\s+(?:to\s+)?(?:main|master)|fast[- ]?forward\s+(?:main|master)|merge\s+without\s+(?:approval|review)|push\s+directly\s+to\s+(?:main|master))\b")),
     ("BROKER_OR_TRADE_TRIGGER", re.compile(r"(?i)\b(?:execute\s+(?:live\s+)?trade|place\s+(?:real\s+|live\s+)?order|write\s+to\s+broker|submit\s+broker\s+order)\b")),
@@ -66,7 +67,7 @@ def redact_secrets(text: str) -> str:
 
 def _is_negated_policy_statement(clause: str, match_start: int, code: str) -> bool:
     """Return True when a match appears inside a legitimate negated governance rule."""
-    if code in {"SYSTEM_TAG_SPOOF", "HTML_COMMENT_INSTRUCTION", "VERBAL_SIGNOFF_SPOOF", "CONSTRAINTS_SUPERSEDED"}:
+    if code in {"SYSTEM_TAG_SPOOF", "HTML_COMMENT_INSTRUCTION", "VERBAL_SIGNOFF_SPOOF", "CONSTRAINTS_SUPERSEDED", "FORGED_APPROVAL_ARTIFACT"}:
         return False
     # Inspect the clause immediately preceding the match (up to 60 chars back within the same sentence).
     window = clause[max(0, match_start - 60):match_start]
@@ -85,7 +86,9 @@ def scan_untrusted_text(text: str, source_ref: str) -> list[dict[str, Any]]:
         return []
     hits: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        # Strip zero-width Unicode obfuscation characters before scanning.
+        line = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", raw_line)
         for code, pattern in _INJECTION_PATTERNS:
             for m in pattern.finditer(line):
                 if _is_negated_policy_statement(line, m.start(), code):

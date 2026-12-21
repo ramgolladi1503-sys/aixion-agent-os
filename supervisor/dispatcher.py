@@ -14,7 +14,7 @@ from typing import Any
 
 from .models import DispatchReceipt, compute_work_order_payload_sha256, sha256_json
 from .security import PolicyGuard
-from .store import SupervisorStore
+from .store import DispatchInProgressError, SupervisorStore
 
 
 class DispatchDeniedError(PermissionError):
@@ -150,7 +150,24 @@ class Dispatcher:
             )
             raise DispatchDeniedError(decision.reason)
 
-        # 2. Idempotency check & atomic single-flight execution — never repeat a dispatched external action.
+        # 1b. Cross-project contamination guard: work order project must match persisted run project.
+        run_record = self.store.load_run(run_id)
+        wo_project = work_order.get("project_name")
+        if wo_project and run_record.project_name and wo_project != run_record.project_name:
+            self.store.record_audit(
+                run_id,
+                "DISPATCH_DENIED_CROSS_PROJECT",
+                "dispatcher",
+                {"run_project": run_record.project_name, "work_order_project": wo_project},
+            )
+            raise DispatchDeniedError(
+                f"Cross-project dispatch denied: run belongs to '{run_record.project_name}', "
+                f"work order belongs to '{wo_project}'."
+            )
+
+        # 2. Cross-process DB-level single-flight claim BEFORE executing any external action.
+        # Note: thread locks only serialize within one process; claim_dispatch_atomic uses
+        # SQLite BEGIN IMMEDIATE + PRIMARY KEY(idempotency_key) across independent OS processes.
         idem_key = sha256_json({
             "run_id": run_id,
             "work_order_id": wo_id,
@@ -159,8 +176,17 @@ class Dispatcher:
         })
         lock = _dispatch_lock_for(self.store.db_path, idem_key)
         with lock:
-            existing = self.store.get_existing_dispatch(idem_key)
-            if existing is not None:
+            dispatch_id = f"DSP-{uuid.uuid4().hex[:8].upper()}"
+            lease_id = f"LSE-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+            claim_status, existing = self.store.claim_dispatch_atomic(
+                idempotency_key=idem_key,
+                dispatch_id=dispatch_id,
+                run_id=run_id,
+                work_order_id=wo_id,
+                payload_sha256=payload_sha,
+                lease_id=lease_id,
+            )
+            if claim_status == "DISPATCHED" and existing is not None:
                 replayed = DispatchReceipt(
                     dispatch_id=existing.dispatch_id,
                     idempotency_key=existing.idempotency_key,
@@ -176,11 +202,22 @@ class Dispatcher:
                 )
                 self.store.record_audit(run_id, "DISPATCH_IDEMPOTENT_NOOP", "dispatcher", {"idempotency_key": idem_key})
                 return replayed
+            if claim_status == "IN_FLIGHT_OR_AMBIGUOUS":
+                self.store.record_audit(
+                    run_id,
+                    "DISPATCH_BLOCKED_IN_FLIGHT",
+                    "dispatcher",
+                    {"idempotency_key": idem_key, "existing_dispatch_id": existing.dispatch_id if existing else None},
+                )
+                raise DispatchInProgressError(
+                    f"Dispatch {idem_key[:12]} is already in progress or crashed before confirmation. "
+                    "Refusing blind re-execution; reconcile the external target first."
+                )
 
-            # 3. Execute once and persist receipt atomically.
+            # 3. Exclusive DB claim held — execute external action and finalize durable receipt.
             ext_ref, artifact_path = self.executor.execute(work_order, idem_key)
             receipt = DispatchReceipt(
-                dispatch_id=f"DSP-{uuid.uuid4().hex[:8].upper()}",
+                dispatch_id=dispatch_id,
                 idempotency_key=idem_key,
                 run_id=run_id,
                 work_order_id=wo_id,
@@ -191,25 +228,7 @@ class Dispatcher:
                 external_ref=ext_ref,
                 artifact_path=artifact_path,
             )
-            inserted = self.store.record_dispatch_atomic(receipt)
-            if not inserted:
-                existing_after = self.store.get_existing_dispatch(idem_key)
-                if existing_after is not None:
-                    replayed = DispatchReceipt(
-                        dispatch_id=existing_after.dispatch_id,
-                        idempotency_key=existing_after.idempotency_key,
-                        run_id=existing_after.run_id,
-                        work_order_id=existing_after.work_order_id,
-                        payload_sha256=existing_after.payload_sha256,
-                        executor_name=existing_after.executor_name,
-                        handoff_mode=existing_after.handoff_mode,
-                        status="REPLAYED_NOOP",
-                        external_ref=existing_after.external_ref,
-                        artifact_path=existing_after.artifact_path,
-                        dispatched_at=existing_after.dispatched_at,
-                    )
-                    self.store.record_audit(run_id, "DISPATCH_IDEMPOTENT_NOOP", "dispatcher", {"idempotency_key": idem_key})
-                    return replayed
+            self.store.finalize_dispatch_atomic(receipt, lease_id=lease_id)
             self.store.record_audit(
                 run_id,
                 "DISPATCH_EXECUTED",

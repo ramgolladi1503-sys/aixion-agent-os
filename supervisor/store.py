@@ -34,6 +34,10 @@ class CheckpointCorruptionError(RuntimeError):
     """Raised when a persisted checkpoint fails SHA-256 integrity verification."""
 
 
+class DispatchInProgressError(RuntimeError):
+    """Raised when another OS process owns an active or crashed DISPATCHING claim."""
+
+
 class SupervisorStore:
     """Durable authoritative store for AIX-SUPERVISOR-001 runs, checkpoints, approvals, and dispatches."""
 
@@ -51,23 +55,30 @@ class SupervisorStore:
         self._init_schema()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+    def _connect(self, *, write_lock: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = FULL;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 10000;")
         try:
+            if write_lock:
+                conn.execute("BEGIN IMMEDIATE;")
+            else:
+                conn.execute("BEGIN;")
             yield conn
-            conn.commit()
+            if conn.in_transaction:
+                conn.execute("COMMIT;")
         except Exception:
-            conn.rollback()
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
             raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._connect(write_lock=True) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS runs (
@@ -122,6 +133,9 @@ class SupervisorStore:
                     run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
                     work_order_id TEXT NOT NULL,
                     payload_sha256 TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'DISPATCHED',
+                    owner_pid INTEGER,
+                    lease_id TEXT,
                     receipt_json TEXT NOT NULL,
                     dispatched_at TEXT NOT NULL
                 );
@@ -144,6 +158,16 @@ class SupervisorStore:
                 );
                 """
             )
+
+        # Lightweight forward migration for pre-Wave-5 SQLite DBs lacking claim columns.
+        with self._connect(write_lock=True) as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(dispatched_actions)").fetchall()}
+            if "status" not in cols:
+                conn.execute("ALTER TABLE dispatched_actions ADD COLUMN status TEXT NOT NULL DEFAULT 'DISPATCHED'")
+            if "owner_pid" not in cols:
+                conn.execute("ALTER TABLE dispatched_actions ADD COLUMN owner_pid INTEGER")
+            if "lease_id" not in cols:
+                conn.execute("ALTER TABLE dispatched_actions ADD COLUMN lease_id TEXT")
 
     def _write_atomic_snapshot(self, record: SupervisorRunRecord) -> None:
         target = self.snapshot_dir / f"{record.run_id}.json"
@@ -169,7 +193,7 @@ class SupervisorStore:
         payload_sha = sha256_json(payload_dict)
         ckpt_id = f"CKPT-{record.run_id}-{record.current_checkpoint_seq:04d}"
 
-        with self._connect() as conn:
+        with self._connect(write_lock=True) as conn:
             conn.execute(
                 """
                 INSERT INTO runs (
@@ -323,7 +347,17 @@ class SupervisorStore:
         return [dict(r) for r in rows]
 
     def record_approval(self, approval: ApprovalDecision) -> None:
-        with self._connect() as conn:
+        with self._connect(write_lock=True) as conn:
+            # Fail closed across multiple OS processes: disallow conflicting duplicate decision on same run+work_order.
+            existing = conn.execute(
+                "SELECT approval_id, decision FROM approvals WHERE run_id = ? AND work_order_id = ? LIMIT 1",
+                (approval.run_id, approval.work_order_id),
+            ).fetchone()
+            if existing is not None:
+                raise sqlite3.IntegrityError(
+                    f"Approval already recorded for run={approval.run_id} work_order={approval.work_order_id} "
+                    f"(existing={existing['approval_id']}:{existing['decision']})"
+                )
             conn.execute(
                 """
                 INSERT INTO approvals (
@@ -391,15 +425,98 @@ class SupervisorStore:
         data = json.loads(row["receipt_json"])
         return DispatchReceipt(**data)
 
-    def record_dispatch_atomic(self, receipt: DispatchReceipt) -> bool:
-        """Insert dispatch receipt atomically. Returns True if newly inserted, False if duplicate."""
-        with self._connect() as conn:
+    def claim_dispatch_atomic(
+        self,
+        *,
+        idempotency_key: str,
+        dispatch_id: str,
+        run_id: str,
+        work_order_id: str,
+        payload_sha256: str,
+        lease_id: str,
+    ) -> tuple[str, DispatchReceipt | None]:
+        """Atomically claim an idempotency_key across OS processes before side-effect execution.
+
+        Returns:
+            ("CLAIMED", None) if this caller owns the exclusive right to execute.
+            ("DISPATCHED", existing_receipt) if a prior execution already completed.
+            ("IN_FLIGHT_OR_AMBIGUOUS", existing_receipt) if another process owns or crashed mid-dispatch.
+        """
+        placeholder = {
+            "dispatch_id": dispatch_id,
+            "idempotency_key": idempotency_key,
+            "run_id": run_id,
+            "work_order_id": work_order_id,
+            "payload_sha256": payload_sha256,
+            "executor_name": "claiming",
+            "handoff_mode": "CLAIM_PENDING",
+            "status": "DISPATCHING",
+            "external_ref": "",
+            "artifact_path": None,
+            "dispatched_at": utc_now_iso(),
+        }
+        with self._connect(write_lock=True) as conn:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO dispatched_actions (
                     idempotency_key, dispatch_id, run_id, work_order_id,
-                    payload_sha256, receipt_json, dispatched_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    payload_sha256, status, owner_pid, lease_id, receipt_json, dispatched_at
+                ) VALUES (?, ?, ?, ?, ?, 'DISPATCHING', ?, ?, ?, ?)
+                """,
+                (
+                    idempotency_key,
+                    dispatch_id,
+                    run_id,
+                    work_order_id,
+                    payload_sha256,
+                    os.getpid(),
+                    lease_id,
+                    canonical_json(placeholder),
+                    placeholder["dispatched_at"],
+                ),
+            )
+            if cur.rowcount == 1:
+                return "CLAIMED", None
+            row = conn.execute(
+                "SELECT status, receipt_json FROM dispatched_actions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if row is None:
+                return "IN_FLIGHT_OR_AMBIGUOUS", None
+            existing = DispatchReceipt(**json.loads(row["receipt_json"]))
+            if row["status"] == "DISPATCHED":
+                return "DISPATCHED", existing
+            return "IN_FLIGHT_OR_AMBIGUOUS", existing
+
+    def finalize_dispatch_atomic(self, receipt: DispatchReceipt, *, lease_id: str) -> bool:
+        """Transition a claimed DISPATCHING row to DISPATCHED only if lease_id still matches."""
+        with self._connect(write_lock=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE dispatched_actions
+                SET status = 'DISPATCHED',
+                    receipt_json = ?,
+                    dispatched_at = ?
+                WHERE idempotency_key = ? AND lease_id = ? AND status = 'DISPATCHING'
+                """,
+                (
+                    canonical_json(receipt.to_dict()),
+                    receipt.dispatched_at,
+                    receipt.idempotency_key,
+                    lease_id,
+                ),
+            )
+            return cur.rowcount == 1
+
+    def record_dispatch_atomic(self, receipt: DispatchReceipt) -> bool:
+        """Insert dispatch receipt atomically. Returns True if newly inserted, False if duplicate."""
+        with self._connect(write_lock=True) as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO dispatched_actions (
+                    idempotency_key, dispatch_id, run_id, work_order_id,
+                    payload_sha256, status, owner_pid, lease_id, receipt_json, dispatched_at
+                ) VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?, ?, ?, ?)
                 """,
                 (
                     receipt.idempotency_key,
@@ -407,6 +524,8 @@ class SupervisorStore:
                     receipt.run_id,
                     receipt.work_order_id,
                     receipt.payload_sha256,
+                    os.getpid(),
+                    f"direct-{uuid.uuid4().hex[:8]}",
                     canonical_json(receipt.to_dict()),
                     receipt.dispatched_at,
                 ),

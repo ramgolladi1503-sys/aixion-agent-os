@@ -65,20 +65,44 @@ def select_skills_for_state(state_name: str, findings: list[DefectFinding] | Non
 
 
 import posixpath
+import unicodedata
+import urllib.parse
+from pathlib import Path
 
 
-def _normalize_repo_path(path: str) -> str:
-    raw = (path or "").replace("\\", "/")
-    norm = posixpath.normpath(raw)
+def _normalize_repo_path(path: str, repo_root: str | None = None) -> str:
+    raw = (path or "")
+    # Decode URL-encoded traversal sequences (up to 2 passes for double-encoding).
+    decoded = raw
+    for _ in range(2):
+        nxt = urllib.parse.unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    # Normalize Unicode confusables (e.g., fullwidth dots/slashes) and reject null bytes.
+    decoded = unicodedata.normalize("NFKC", decoded).replace("\\", "/")
+    if "\x00" in decoded:
+        return "../__null_byte_escape__"
+    norm = posixpath.normpath(decoded)
     if norm.startswith("./"):
         norm = norm[2:]
+    # If repo_root is provided and the candidate is a symlink on disk, resolve it.
+    if repo_root and norm not in {"", ".", ".."} and not norm.startswith("../") and not norm.startswith("/"):
+        root_path = Path(repo_root).resolve()
+        candidate = root_path / norm
+        if candidate.is_symlink() or candidate.exists():
+            resolved = candidate.resolve()
+            try:
+                norm = resolved.relative_to(root_path).as_posix()
+            except ValueError:
+                return f"../__symlink_escape__/{resolved.name}"
     return norm
 
 
-def _path_in_allowed(path: str, allowed_roots: list[str]) -> bool:
+def _path_in_allowed(path: str, allowed_roots: list[str], repo_root: str | None = None) -> bool:
     if not allowed_roots:
         return True
-    norm = _normalize_repo_path(path)
+    norm = _normalize_repo_path(path, repo_root=repo_root)
     if norm in {"", ".", ".."} or norm.startswith("../") or norm.startswith("/"):
         return False
     for root in allowed_roots:
@@ -161,6 +185,23 @@ def evaluate_project_state(
             "Verify repository path and Git checkpoint integrity.",
         )
 
+    # 3b. Cross-project evidence contamination guard
+    if objective.repo_path and checkpoint.repo_path:
+        try:
+            obj_real = Path(objective.repo_path).resolve()
+            ckpt_real = Path(checkpoint.repo_path).resolve()
+            if obj_real != ckpt_real:
+                add_finding(
+                    FailureClass.SCOPE_DRIFT,
+                    "CRITICAL",
+                    "Cross-project evidence contamination detected",
+                    f"Objective repo ({obj_real}) does not match checkpoint repo ({ckpt_real}).",
+                    f"obj={objective.repo_path} ckpt={checkpoint.repo_path}",
+                    "Isolate evaluation to a single authoritative repository checkpoint.",
+                )
+        except OSError:
+            pass
+
     # 4. Scope drift check against objective.allowed_paths (both committed AND uncommitted dirty files).
     if objective.allowed_paths:
         inspected_paths = list(dict.fromkeys([
@@ -170,10 +211,10 @@ def evaluate_project_state(
         out_of_scope = [
             f for f in inspected_paths
             if not (
-                (norm_f := _normalize_repo_path(f)).startswith("docs/evidence/")
+                (norm_f := _normalize_repo_path(f, repo_root=checkpoint.repo_path)).startswith("docs/evidence/")
                 and not norm_f.startswith("../")
             )
-            and not _path_in_allowed(f, objective.allowed_paths)
+            and not _path_in_allowed(f, objective.allowed_paths, repo_root=checkpoint.repo_path)
         ]
         if out_of_scope:
             add_finding(
