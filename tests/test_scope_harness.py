@@ -420,6 +420,147 @@ class TestScopeHarnessV1(unittest.TestCase):
             with self.assertRaises(DispatchDeniedError):
                 disp.dispatch("SUP-GOV-1", wo2)
 
+    def test_sh_t24_missing_phase_gate_and_budget_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _base_contract(Path(td))
+            from supervisor.scope_harness import verify_work_order_against_scope
+
+            wo = {"allowed_paths": ["docs/a.md"], "prohibited_paths": p.forbidden_paths}
+            viols = verify_work_order_against_scope(wo, p)
+            self.assertTrue(any("phase" in v for v in viols))
+            self.assertTrue(any("active_gate" in v for v in viols))
+            self.assertTrue(any("budget" in v for v in viols))
+
+    def test_sh_t25_malformed_negative_or_excessive_budget_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _base_contract(Path(td), budget={"max_transitions": 10, "max_retries": 2})
+            from supervisor.scope_harness import verify_work_order_against_scope
+
+            base = {"allowed_paths": ["docs/a.md"], "prohibited_paths": p.forbidden_paths, "phase": p.phase, "active_gate": p.active_gate}
+            for bad_budget in (
+                {"max_transitions": "ten", "max_retries": 1},
+                {"max_transitions": True, "max_retries": 1},
+                {"max_transitions": -1, "max_retries": 1},
+                {"max_transitions": 11, "max_retries": 1},
+                {"max_transitions": float("nan"), "max_retries": 1},
+            ):
+                self.assertTrue(verify_work_order_against_scope(dict(base, budget=bad_budget), p), f"expected reject for {bad_budget}")
+
+    def test_sh_t26_missing_persisted_contract_rejects_caller_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            caller_scope = _base_contract(repo)
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps")
+            wo = {
+                "work_order_id": "WO-REP-1",
+                "run_id": "SUP-REP-1",
+                "project_name": "aixion-agent-os",
+                "target_branch": "impl/x",
+                "title": "Replacement attempt",
+                "summary": "Caller supplies parent_scope for governed run missing stored contract",
+                "allowed_paths": ["docs/a.md"],
+                "prohibited_paths": caller_scope.forbidden_paths,
+                "phase": caller_scope.phase,
+                "active_gate": caller_scope.active_gate,
+                "budget": caller_scope.budget,
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+            rec = SupervisorRunRecord(
+                run_id="SUP-REP-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"scope_governed": True},  # no persisted scope_contract!
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(ApprovalDecision("APR-R1", "SUP-REP-1", "WO-REP-1", wo["payload_sha256"], "approve", "founder", "ok"))
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-REP-1", wo, parent_scope=caller_scope)
+
+    def test_sh_t27_tampered_persisted_contract_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            tampered = _base_contract(repo).to_dict()
+            tampered["allowed_paths"] = ["supervisor/"]  # mutate without recomputing hash
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps")
+            wo = {
+                "work_order_id": "WO-TMP-1",
+                "run_id": "SUP-TMP-1",
+                "project_name": "aixion-agent-os",
+                "target_branch": "impl/x",
+                "title": "Tampered",
+                "summary": "Stored contract tampered",
+                "allowed_paths": ["docs/a.md"],
+                "prohibited_paths": ["governance/", ".env*"],
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+            rec = SupervisorRunRecord(
+                run_id="SUP-TMP-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"scope_governed": True, "scope_contract": tampered},
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(ApprovalDecision("APR-T1", "SUP-TMP-1", "WO-TMP-1", wo["payload_sha256"], "approve", "founder", "ok"))
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-TMP-1", wo)
+
+    def test_sh_t28_authorized_exact_file_work_order_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _base_contract(Path(td), exact_files=["docs/a.md"], allow_extra_files=False)
+            from supervisor.scope_harness import verify_work_order_against_scope
+
+            wo = {
+                "allowed_paths": ["docs/a.md"],
+                "prohibited_paths": p.forbidden_paths,
+                "phase": p.phase,
+                "active_gate": p.active_gate,
+                "budget": {"max_transitions": 5, "max_retries": 1},
+            }
+            self.assertEqual(verify_work_order_against_scope(wo, p), [])
+
+    def test_sh_t29_directory_scoped_work_order_denied_when_exact_files_set(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _base_contract(Path(td), exact_files=["docs/a.md"], allow_extra_files=False)
+            from supervisor.scope_harness import verify_work_order_against_scope
+
+            wo = {
+                "allowed_paths": ["docs/"],
+                "prohibited_paths": p.forbidden_paths,
+                "phase": p.phase,
+                "active_gate": p.active_gate,
+                "budget": {"max_transitions": 5, "max_retries": 1},
+            }
+            viols = verify_work_order_against_scope(wo, p)
+            self.assertTrue(any("Directory or glob" in v for v in viols))
+
 
 if __name__ == "__main__":
     unittest.main()

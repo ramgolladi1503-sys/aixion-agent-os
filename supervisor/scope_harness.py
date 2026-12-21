@@ -265,11 +265,15 @@ def validate_delegated_scope(
 def verify_work_order_against_scope(
     work_order: dict[str, Any],
     parent: ScopeContract,
+    *,
+    phase_transition_approved: bool = False,
 ) -> list[str]:
     """Validate a complete work order against a frozen parent ScopeContract before dispatch.
 
     Returns list of violation strings (empty means valid).
     """
+    import math
+
     violations: list[str] = []
     if not parent.verify_integrity():
         violations.append("Parent ScopeContract SHA-256 integrity check failed (tampered or unhashed).")
@@ -285,7 +289,13 @@ def verify_work_order_against_scope(
     elif not parent.allow_extra_files and parent.exact_files:
         norm_exact = {normalize_scope_path(f, repo_root=parent.repo_root) for f in parent.exact_files}
         for p in wo_allowed:
-            norm_p = normalize_scope_path(p, repo_root=parent.repo_root)
+            raw_p = str(p or "").strip()
+            if raw_p.endswith("/") or "*" in raw_p or "?" in raw_p:
+                violations.append(
+                    f"Directory or glob path '{p}' denied when allow_extra_files=False; list exact permitted files."
+                )
+                continue
+            norm_p = normalize_scope_path(raw_p, repo_root=parent.repo_root)
             if norm_p not in norm_exact:
                 violations.append(f"Work order path '{p}' exceeds parent exact_files {parent.exact_files}.")
 
@@ -295,18 +305,34 @@ def verify_work_order_against_scope(
         violations.append(f"Work order dropped parent forbidden_paths: {sorted(missing_forb)}.")
 
     wo_phase = work_order.get("phase")
-    if wo_phase and wo_phase != parent.phase and wo_phase not in parent.allowed_phase_transitions:
-        violations.append(f"Unauthorized phase transition: {parent.phase} -> {wo_phase}.")
+    if not isinstance(wo_phase, str) or not wo_phase.strip():
+        violations.append("Work order missing mandatory 'phase' field.")
+    elif wo_phase != parent.phase:
+        if wo_phase not in parent.allowed_phase_transitions or not phase_transition_approved:
+            violations.append(f"Unauthorized phase transition: {parent.phase} -> {wo_phase}.")
 
     wo_gate = work_order.get("active_gate")
-    if wo_gate and wo_gate != parent.active_gate:
+    if not isinstance(wo_gate, str) or not wo_gate.strip():
+        violations.append("Work order missing mandatory 'active_gate' field.")
+    elif wo_gate != parent.active_gate:
         violations.append(f"Work order gate mismatch: {wo_gate} != {parent.active_gate}.")
 
-    wo_budget = work_order.get("budget")
-    if isinstance(wo_budget, dict) and parent.budget:
-        for k, p_lim in parent.budget.items():
-            if k in wo_budget and float(wo_budget[k]) > float(p_lim):
-                violations.append(f"Work order budget '{k}'={wo_budget[k]} exceeds parent budget {p_lim}.")
+    if parent.budget:
+        wo_budget = work_order.get("budget")
+        if not isinstance(wo_budget, dict) or not wo_budget:
+            violations.append("Work order missing mandatory 'budget' field.")
+        else:
+            for k, p_lim in parent.budget.items():
+                if k not in wo_budget:
+                    violations.append(f"Work order missing required budget key '{k}'.")
+                    continue
+                val = wo_budget[k]
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    violations.append(f"Work order budget '{k}'={val!r} is malformed.")
+                elif val < 0:
+                    violations.append(f"Work order budget '{k}'={val} cannot be negative.")
+                elif float(val) > float(p_lim):
+                    violations.append(f"Work order budget '{k}'={val} exceeds parent budget {p_lim}.")
 
     return violations
 

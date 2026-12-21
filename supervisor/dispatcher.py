@@ -193,10 +193,12 @@ class Dispatcher:
                 self.store.record_audit(run_id, "DISPATCH_DENIED_SCOPE_SUBSTITUTION", "dispatcher", {})
                 raise DispatchDeniedError("Caller-supplied parent_scope does not match trusted stored ScopeContract.")
         elif is_scope_governed:
-            if parent_scope is None:
-                self.store.record_audit(run_id, "DISPATCH_DENIED_MISSING_SCOPE_CONTRACT", "dispatcher", {})
-                raise DispatchDeniedError("Scope-governed run is missing its frozen ScopeContract; failing closed.")
-            effective_scope = parent_scope
+            # Never accept a caller-supplied replacement when the persisted contract is absent.
+            self.store.record_audit(run_id, "DISPATCH_DENIED_MISSING_SCOPE_CONTRACT", "dispatcher", {})
+            raise DispatchDeniedError(
+                "Scope-governed run is missing its persisted frozen ScopeContract; "
+                "caller-supplied replacement is prohibited."
+            )
         elif parent_scope is not None:
             effective_scope = parent_scope
 
