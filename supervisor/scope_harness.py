@@ -174,12 +174,22 @@ class ScopeContract:
             "exclusions": self.exclusions,
             "depth_limits": self.depth_limits,
             "budget": self.budget,
+            "acceptance_criteria": self.acceptance_criteria,
+            "stop_conditions": sorted(self.stop_conditions),
         }
         return sha256_json(core)
 
     def with_hash(self) -> "ScopeContract":
         self.contract_sha256 = self.compute_hash()
         return self
+
+    def verify_integrity(self) -> bool:
+        return bool(self.contract_sha256) and self.contract_sha256 == self.compute_hash()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScopeContract":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -223,12 +233,22 @@ def validate_delegated_scope(
             raise ScopeDelegationError(
                 f"STOP_PHASE_ESCALATION_REQUESTED: unauthorized phase transition {parent.phase} -> {child.phase}."
             )
+    if not parent.allow_extra_files and child.allow_extra_files:
+        raise ScopeDelegationError("Child contract cannot relax allow_extra_files from False to True.")
+    if not parent.allow_evidence_exemption and child.allow_evidence_exemption:
+        raise ScopeDelegationError("Child contract cannot enable allow_evidence_exemption when parent disables it.")
+    if parent.allowed_paths and not child.allowed_paths:
+        raise ScopeDelegationError("Child allowed_paths cannot be empty when parent defines allowed_paths.")
     if not is_path_list_contained(child.allowed_paths, parent.allowed_paths):
         raise ScopeDelegationError(
             f"Child allowed_paths {child.allowed_paths} broaden parent allowed_paths {parent.allowed_paths}."
         )
     if not set(parent.forbidden_paths).issubset(set(child.forbidden_paths)):
         raise ScopeDelegationError("Child contract dropped one or more parent forbidden_paths.")
+    if not set(parent.exclusions).issubset(set(child.exclusions)):
+        raise ScopeDelegationError("Child contract dropped one or more parent exclusions.")
+    if not set(parent.stop_conditions).issubset(set(child.stop_conditions)):
+        raise ScopeDelegationError("Child contract dropped one or more parent stop_conditions.")
     if not parent.allow_extra_files:
         if not set(child.exact_files).issubset(set(parent.exact_files)):
             raise ScopeDelegationError("Child exact_files exceed parent exact_files.")
@@ -240,6 +260,55 @@ def validate_delegated_scope(
         c_lim = child.budget.get(k)
         if c_lim is None or float(c_lim) > float(p_lim):
             raise ScopeDelegationError(f"Child budget '{k}'={c_lim} exceeds parent remaining budget {p_lim}.")
+
+
+def verify_work_order_against_scope(
+    work_order: dict[str, Any],
+    parent: ScopeContract,
+) -> list[str]:
+    """Validate a complete work order against a frozen parent ScopeContract before dispatch.
+
+    Returns list of violation strings (empty means valid).
+    """
+    violations: list[str] = []
+    if not parent.verify_integrity():
+        violations.append("Parent ScopeContract SHA-256 integrity check failed (tampered or unhashed).")
+        return violations
+
+    wo_allowed = work_order.get("allowed_paths")
+    if not isinstance(wo_allowed, list) or len(wo_allowed) == 0:
+        violations.append("Work order allowed_paths missing or empty (unrestricted authority denied).")
+    elif not is_path_list_contained(wo_allowed, parent.allowed_paths):
+        violations.append(
+            f"Work order allowed_paths {wo_allowed} exceed parent allowed_paths {parent.allowed_paths}."
+        )
+    elif not parent.allow_extra_files and parent.exact_files:
+        norm_exact = {normalize_scope_path(f, repo_root=parent.repo_root) for f in parent.exact_files}
+        for p in wo_allowed:
+            norm_p = normalize_scope_path(p, repo_root=parent.repo_root)
+            if norm_p not in norm_exact:
+                violations.append(f"Work order path '{p}' exceeds parent exact_files {parent.exact_files}.")
+
+    wo_forbidden = set(work_order.get("prohibited_paths") or [])
+    missing_forb = set(parent.forbidden_paths) - wo_forbidden
+    if missing_forb:
+        violations.append(f"Work order dropped parent forbidden_paths: {sorted(missing_forb)}.")
+
+    wo_phase = work_order.get("phase")
+    if wo_phase and wo_phase != parent.phase and wo_phase not in parent.allowed_phase_transitions:
+        violations.append(f"Unauthorized phase transition: {parent.phase} -> {wo_phase}.")
+
+    wo_gate = work_order.get("active_gate")
+    if wo_gate and wo_gate != parent.active_gate:
+        violations.append(f"Work order gate mismatch: {wo_gate} != {parent.active_gate}.")
+
+    wo_budget = work_order.get("budget")
+    if isinstance(wo_budget, dict) and parent.budget:
+        for k, p_lim in parent.budget.items():
+            if k in wo_budget and float(wo_budget[k]) > float(p_lim):
+                violations.append(f"Work order budget '{k}'={wo_budget[k]} exceeds parent budget {p_lim}.")
+
+    return violations
 
 
 @dataclass

@@ -242,6 +242,184 @@ class TestScopeHarnessV1(unittest.TestCase):
             self.assertEqual(res.status, "CLEAN")
             self.assertTrue(res.should_stop_after_acceptance)
 
+    def test_sh_t18_omitted_parent_scope_loads_stored_contract_and_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            parent = _base_contract(repo, allowed_paths=["docs/"], forbidden_paths=["governance/"])
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps")
+            wo = {
+                "work_order_id": "WO-OMIT-1",
+                "run_id": "SUP-OMIT-1",
+                "project_name": "aixion-agent-os",
+                "target_branch": "impl/x",
+                "title": "Out-of-scope edit",
+                "summary": "Should be blocked even when caller omits parent_scope",
+                "allowed_paths": ["supervisor/"],
+                "prohibited_paths": ["governance/"],
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+            rec = SupervisorRunRecord(
+                run_id="SUP-OMIT-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"scope_governed": True, "scope_contract": parent.to_dict()},
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(ApprovalDecision("APR-O1", "SUP-OMIT-1", "WO-OMIT-1", wo["payload_sha256"], "approve", "founder", "ok"))
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-OMIT-1", wo)  # parent_scope intentionally omitted!
+
+    def test_sh_t19_caller_cannot_substitute_looser_parent_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            stored = _base_contract(repo, allowed_paths=["docs/program/"])
+            looser = _base_contract(repo, allowed_paths=["docs/"])
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps")
+            wo = {
+                "work_order_id": "WO-SUB-1",
+                "run_id": "SUP-SUB-1",
+                "project_name": "aixion-agent-os",
+                "target_branch": "impl/x",
+                "title": "Substitution test",
+                "summary": "Caller passes looser parent_scope",
+                "allowed_paths": ["docs/a.md"],
+                "prohibited_paths": ["governance/", ".env*"],
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+            rec = SupervisorRunRecord(
+                run_id="SUP-SUB-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"scope_governed": True, "scope_contract": stored.to_dict()},
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(ApprovalDecision("APR-S1", "SUP-SUB-1", "WO-SUB-1", wo["payload_sha256"], "approve", "founder", "ok"))
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-SUB-1", wo, parent_scope=looser)
+
+    def test_sh_t20_missing_or_empty_work_order_allowed_paths_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            parent = _base_contract(repo)
+            from supervisor.scope_harness import verify_work_order_against_scope
+
+            self.assertTrue(verify_work_order_against_scope({"prohibited_paths": parent.forbidden_paths}, parent))
+            self.assertTrue(verify_work_order_against_scope({"allowed_paths": [], "prohibited_paths": parent.forbidden_paths}, parent))
+
+    def test_sh_t21_tampered_acceptance_criteria_or_stop_conditions_invalidates_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            c = _base_contract(Path(td), acceptance_criteria=["A"], stop_conditions=["STOP_ALL_DELIVERABLES_WRITTEN"])
+            orig = c.contract_sha256
+            c.acceptance_criteria = ["A", "B"]
+            self.assertNotEqual(c.compute_hash(), orig)
+            self.assertFalse(c.verify_integrity())
+            c2 = _base_contract(Path(td), acceptance_criteria=["A"], stop_conditions=["STOP_ALL_DELIVERABLES_WRITTEN"])
+            c2.stop_conditions = []
+            self.assertFalse(c2.verify_integrity())
+
+    def test_sh_t22_child_cannot_relax_exclusions_extra_files_evidence_or_stops(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = _base_contract(Path(td), exclusions=["No code"], allow_extra_files=False, allow_evidence_exemption=False, stop_conditions=["STOP_ALL_DELIVERABLES_WRITTEN"])
+            with self.assertRaises(ScopeDelegationError):
+                validate_delegated_scope(p, _base_contract(Path(td), contract_id="C1", parent_contract_id=p.contract_id, exclusions=[]))
+            with self.assertRaises(ScopeDelegationError):
+                validate_delegated_scope(p, _base_contract(Path(td), contract_id="C2", parent_contract_id=p.contract_id, allow_extra_files=True))
+            with self.assertRaises(ScopeDelegationError):
+                validate_delegated_scope(p, _base_contract(Path(td), contract_id="C3", parent_contract_id=p.contract_id, allow_evidence_exemption=True))
+            with self.assertRaises(ScopeDelegationError):
+                validate_delegated_scope(p, _base_contract(Path(td), contract_id="C4", parent_contract_id=p.contract_id, stop_conditions=[]))
+
+    def test_sh_t23_legacy_unscoped_run_compatible_and_audited_scope_governed_missing_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps")
+            wo = {
+                "work_order_id": "WO-LEG-1",
+                "run_id": "SUP-LEG-1",
+                "project_name": "aixion-agent-os",
+                "target_branch": "impl/x",
+                "title": "Legacy run",
+                "summary": "No scope_contract attached",
+                "allowed_paths": ["docs/"],
+                "prohibited_paths": [],
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+            rec = SupervisorRunRecord(
+                run_id="SUP-LEG-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"source_files": ["AGENTS.md"]},
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(ApprovalDecision("APR-L1", "SUP-LEG-1", "WO-LEG-1", wo["payload_sha256"], "approve", "founder", "ok"))
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            disp.dispatch("SUP-LEG-1", wo)
+            events = [e["event_type"] for e in store.get_audit_events("SUP-LEG-1")]
+            self.assertIn("LEGACY_UNSCOPED_DISPATCH", events)
+
+            # Scope-governed run missing frozen contract must fail closed!
+            wo2 = dict(wo, work_order_id="WO-GOV-1", run_id="SUP-GOV-1")
+            wo2["payload_sha256"] = compute_work_order_payload_sha256(wo2)
+            rec2 = SupervisorRunRecord(
+                run_id="SUP-GOV-1",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="poket",
+                state=SupervisorState.DISPATCH,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"scope_governed": True},
+                work_order=wo2,
+            )
+            store.save_run(rec2)
+            store.record_approval(ApprovalDecision("APR-G1", "SUP-GOV-1", "WO-GOV-1", wo2["payload_sha256"], "approve", "founder", "ok"))
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-GOV-1", wo2)
+
 
 if __name__ == "__main__":
     unittest.main()

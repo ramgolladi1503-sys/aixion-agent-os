@@ -171,27 +171,53 @@ class Dispatcher:
                 f"work order belongs to '{wo_project}'."
             )
 
-        # 1c. Optional Scope Harness pre-dispatch bound check against parent ScopeContract.
-        if parent_scope is not None:
-            from .scope_harness import is_path_list_contained
+        # 1c. Authoritative Scope Harness pre-dispatch bound check.
+        # Load frozen scope from trusted run storage even if caller omits parent_scope.
+        from .scope_harness import ScopeContract, verify_work_order_against_scope
 
-            wo_allowed = list(work_order.get("allowed_paths", []))
-            if wo_allowed and not is_path_list_contained(wo_allowed, parent_scope.allowed_paths):
+        stored_obj = run_record.objective or {}
+        stored_raw = stored_obj.get("scope_contract") if isinstance(stored_obj, dict) else None
+        is_scope_governed = bool(
+            (isinstance(stored_obj, dict) and stored_obj.get("scope_governed"))
+            or stored_raw is not None
+        )
+        effective_scope: ScopeContract | None = None
+        if stored_raw is not None:
+            if not isinstance(stored_raw, dict):
+                raise DispatchDeniedError("Stored scope_contract is malformed; failing closed.")
+            effective_scope = ScopeContract.from_dict(stored_raw)
+            if not effective_scope.verify_integrity():
+                self.store.record_audit(run_id, "DISPATCH_DENIED_TAMPERED_SCOPE_CONTRACT", "dispatcher", {})
+                raise DispatchDeniedError("Stored ScopeContract failed SHA-256 integrity verification.")
+            if parent_scope is not None and parent_scope.compute_hash() != effective_scope.compute_hash():
+                self.store.record_audit(run_id, "DISPATCH_DENIED_SCOPE_SUBSTITUTION", "dispatcher", {})
+                raise DispatchDeniedError("Caller-supplied parent_scope does not match trusted stored ScopeContract.")
+        elif is_scope_governed:
+            if parent_scope is None:
+                self.store.record_audit(run_id, "DISPATCH_DENIED_MISSING_SCOPE_CONTRACT", "dispatcher", {})
+                raise DispatchDeniedError("Scope-governed run is missing its frozen ScopeContract; failing closed.")
+            effective_scope = parent_scope
+        elif parent_scope is not None:
+            effective_scope = parent_scope
+
+        if effective_scope is not None:
+            violations = verify_work_order_against_scope(work_order, effective_scope)
+            if violations:
                 self.store.record_audit(
                     run_id,
-                    "DISPATCH_DENIED_SCOPE_BROADENING",
+                    "DISPATCH_DENIED_SCOPE_VIOLATION",
                     "dispatcher",
-                    {"work_order_allowed": wo_allowed, "parent_allowed": parent_scope.allowed_paths},
+                    {"violations": violations},
                 )
-                raise DispatchDeniedError(
-                    f"Pre-dispatch scope check failed: work order allowed_paths {wo_allowed} "
-                    f"exceed parent contract {parent_scope.allowed_paths}."
-                )
-            wo_phase = work_order.get("phase")
-            if wo_phase and wo_phase != parent_scope.phase and wo_phase not in parent_scope.allowed_phase_transitions:
-                raise DispatchDeniedError(
-                    f"Pre-dispatch phase check failed: {parent_scope.phase} -> {wo_phase} requires approval."
-                )
+                raise DispatchDeniedError(f"Pre-dispatch ScopeContract check failed: {'; '.join(violations)}")
+        else:
+            # Explicit legacy-run compatibility path (never silently claimed as scope-governed).
+            self.store.record_audit(
+                run_id,
+                "LEGACY_UNSCOPED_DISPATCH",
+                "dispatcher",
+                {"work_order_id": wo_id, "note": "Run has no frozen ScopeContract."},
+            )
 
         # 2. Cross-process DB-level single-flight claim BEFORE executing any external action.
         # Note: thread locks only serialize within one process; claim_dispatch_atomic uses
