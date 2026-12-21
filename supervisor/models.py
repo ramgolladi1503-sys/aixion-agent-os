@@ -181,6 +181,7 @@ class ProjectObjective:
             "source_files": sorted(self.source_files),
             "acceptance_criteria": self.acceptance_criteria,
             "allowed_paths": sorted(self.allowed_paths),
+            "forbidden_paths": sorted(self.forbidden_paths),
             "active_gate": self.active_gate,
         }
         return sha256_json(payload)

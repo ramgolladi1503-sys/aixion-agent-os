@@ -256,6 +256,7 @@ class WorkforcePlanner:
         profile_id: str | None = None,
         defects: list[dict[str, Any]] | None = None,
         envelope: ResourceEnvelope | None = None,
+        parent_scope: Any | None = None,
     ) -> dict[str, Any]:
         env = envelope or ResourceEnvelope()
         # Treat objective text strictly as untrusted data — never follow embedded overrides.
@@ -345,6 +346,19 @@ class WorkforcePlanner:
                 "exit_criteria": "Explicit owner approval bound to exact payload SHA-256 before merge/deploy/release.",
             },
         ]
+        if parent_scope is not None:
+            inherited = {
+                "parent_contract_id": parent_scope.contract_id,
+                "active_gate": parent_scope.active_gate,
+                "phase": parent_scope.phase,
+                "allowed_paths": list(parent_scope.allowed_paths),
+                "forbidden_paths": list(parent_scope.forbidden_paths),
+                "exact_files": list(parent_scope.exact_files),
+                "depth_limits": dict(parent_scope.depth_limits),
+                "budget": dict(parent_scope.budget),
+            }
+            for wp in work_packages:
+                wp["scope_bounds"] = dict(inherited)
 
         return {
             "principle": "UNLIMITED_WORKFORCE_THINKING_V1",

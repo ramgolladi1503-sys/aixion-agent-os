@@ -202,12 +202,28 @@ def evaluate_project_state(
         except OSError:
             pass
 
-    # 4. Scope drift check against objective.allowed_paths (both committed AND uncommitted dirty files).
+    # 4. Scope drift check against objective.forbidden_paths FIRST (forbidden wins), then allowed_paths.
+    inspected_paths = list(dict.fromkeys([
+        *checkpoint.changed_files_vs_base,
+        *checkpoint.dirty_files,
+    ]))
+    if objective.forbidden_paths and inspected_paths:
+        from .scope_harness import matches_pattern
+
+        forbidden_hits = [
+            f for f in inspected_paths
+            if any(matches_pattern(f, fp, repo_root=checkpoint.repo_path) for fp in objective.forbidden_paths)
+        ]
+        if forbidden_hits:
+            add_finding(
+                FailureClass.SCOPE_DRIFT,
+                "CRITICAL",
+                f"{len(forbidden_hits)} changed/dirty file(s) violate forbidden_paths",
+                f"Forbidden violations: {forbidden_hits[:10]} (forbidden: {objective.forbidden_paths})",
+                f"{checkpoint.branch}@{checkpoint.head_sha[:8]}",
+                "Revert forbidden-path modifications immediately; forbidden_paths always beats allowed_paths.",
+            )
     if objective.allowed_paths:
-        inspected_paths = list(dict.fromkeys([
-            *checkpoint.changed_files_vs_base,
-            *checkpoint.dirty_files,
-        ]))
         out_of_scope = [
             f for f in inspected_paths
             if not (

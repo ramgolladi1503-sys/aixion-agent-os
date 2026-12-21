@@ -115,7 +115,13 @@ class Dispatcher:
         self.policy = policy
         self.executor = executor
 
-    def dispatch(self, run_id: str, work_order: dict[str, Any]) -> DispatchReceipt:
+    def dispatch(
+        self,
+        run_id: str,
+        work_order: dict[str, Any],
+        *,
+        parent_scope: Any | None = None,
+    ) -> DispatchReceipt:
         wo_id = work_order["work_order_id"]
         claimed_sha = work_order.get("payload_sha256", "")
         recomputed_sha = compute_work_order_payload_sha256(work_order)
@@ -164,6 +170,28 @@ class Dispatcher:
                 f"Cross-project dispatch denied: run belongs to '{run_record.project_name}', "
                 f"work order belongs to '{wo_project}'."
             )
+
+        # 1c. Optional Scope Harness pre-dispatch bound check against parent ScopeContract.
+        if parent_scope is not None:
+            from .scope_harness import is_path_list_contained
+
+            wo_allowed = list(work_order.get("allowed_paths", []))
+            if wo_allowed and not is_path_list_contained(wo_allowed, parent_scope.allowed_paths):
+                self.store.record_audit(
+                    run_id,
+                    "DISPATCH_DENIED_SCOPE_BROADENING",
+                    "dispatcher",
+                    {"work_order_allowed": wo_allowed, "parent_allowed": parent_scope.allowed_paths},
+                )
+                raise DispatchDeniedError(
+                    f"Pre-dispatch scope check failed: work order allowed_paths {wo_allowed} "
+                    f"exceed parent contract {parent_scope.allowed_paths}."
+                )
+            wo_phase = work_order.get("phase")
+            if wo_phase and wo_phase != parent_scope.phase and wo_phase not in parent_scope.allowed_phase_transitions:
+                raise DispatchDeniedError(
+                    f"Pre-dispatch phase check failed: {parent_scope.phase} -> {wo_phase} requires approval."
+                )
 
         # 2. Cross-process DB-level single-flight claim BEFORE executing any external action.
         # Note: thread locks only serialize within one process; claim_dispatch_atomic uses
