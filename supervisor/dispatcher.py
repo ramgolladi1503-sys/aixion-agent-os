@@ -12,7 +12,14 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-from .models import DispatchReceipt, compute_work_order_payload_sha256, sha256_json
+from .models import (
+    SUPPORTED_WORK_ORDER_HASH_VERSIONS,
+    WORK_ORDER_HASH_VERSION_V1,
+    WORK_ORDER_HASH_VERSION_V2,
+    DispatchReceipt,
+    compute_work_order_payload_sha256,
+    sha256_json,
+)
 from .security import PolicyGuard
 from .store import DispatchInProgressError, SupervisorStore
 
@@ -124,10 +131,54 @@ class Dispatcher:
     ) -> DispatchReceipt:
         wo_id = work_order["work_order_id"]
         claimed_sha = work_order.get("payload_sha256", "")
-        recomputed_sha = compute_work_order_payload_sha256(work_order)
+        run_record = self.store.load_run(run_id)
+        stored_obj = run_record.objective or {}
+        stored_raw = stored_obj.get("scope_contract") if isinstance(stored_obj, dict) else None
+        is_scope_governed = bool(
+            (isinstance(stored_obj, dict) and stored_obj.get("scope_governed"))
+            or stored_raw is not None
+        )
+
+        # 0a. Versioned approval-hash policy: scope-governed runs require explicit v2 hash.
+        # Legacy runs without scope governance may use v1 (explicitly or omitted).
+        raw_hash_ver = work_order.get("payload_hash_version")
+        if is_scope_governed:
+            if raw_hash_ver != WORK_ORDER_HASH_VERSION_V2:
+                self.store.record_audit(
+                    run_id,
+                    "DISPATCH_DENIED_INVALID_HASH_VERSION",
+                    "dispatcher",
+                    {
+                        "work_order_id": wo_id,
+                        "payload_hash_version": raw_hash_ver,
+                        "required_version": WORK_ORDER_HASH_VERSION_V2,
+                    },
+                )
+                raise DispatchDeniedError(
+                    f"Scope-governed work order requires payload_hash_version='{WORK_ORDER_HASH_VERSION_V2}'; "
+                    f"got {raw_hash_ver!r}."
+                )
+            effective_hash_ver = WORK_ORDER_HASH_VERSION_V2
+        else:
+            effective_hash_ver = WORK_ORDER_HASH_VERSION_V1 if raw_hash_ver is None else str(raw_hash_ver)
+            if effective_hash_ver not in SUPPORTED_WORK_ORDER_HASH_VERSIONS:
+                self.store.record_audit(
+                    run_id,
+                    "DISPATCH_DENIED_INVALID_HASH_VERSION",
+                    "dispatcher",
+                    {
+                        "work_order_id": wo_id,
+                        "payload_hash_version": raw_hash_ver,
+                    },
+                )
+                raise DispatchDeniedError(
+                    f"Unsupported work order payload_hash_version: {raw_hash_ver!r}."
+                )
+
+        recomputed_sha = compute_work_order_payload_sha256(work_order, version=effective_hash_ver)
         stored_sha = self.store.get_stored_work_order_sha(wo_id)
 
-        # 0. Recompute canonical hash over immutable work-order payload fields to reject stale-hash tampering.
+        # 0b. Recompute canonical hash over immutable work-order payload fields to reject stale-hash tampering.
         if not claimed_sha or recomputed_sha != claimed_sha or (stored_sha is not None and stored_sha != recomputed_sha):
             self.store.record_audit(
                 run_id,
@@ -135,6 +186,7 @@ class Dispatcher:
                 "dispatcher",
                 {
                     "work_order_id": wo_id,
+                    "payload_hash_version": effective_hash_ver,
                     "claimed_sha256": claimed_sha,
                     "recomputed_sha256": recomputed_sha,
                     "stored_sha256": stored_sha,
@@ -157,7 +209,6 @@ class Dispatcher:
             raise DispatchDeniedError(decision.reason)
 
         # 1b. Cross-project contamination guard: work order project must match persisted run project.
-        run_record = self.store.load_run(run_id)
         wo_project = work_order.get("project_name")
         if wo_project and run_record.project_name and wo_project != run_record.project_name:
             self.store.record_audit(
@@ -175,12 +226,6 @@ class Dispatcher:
         # Load frozen scope from trusted run storage even if caller omits parent_scope.
         from .scope_harness import ScopeContract, verify_work_order_against_scope
 
-        stored_obj = run_record.objective or {}
-        stored_raw = stored_obj.get("scope_contract") if isinstance(stored_obj, dict) else None
-        is_scope_governed = bool(
-            (isinstance(stored_obj, dict) and stored_obj.get("scope_governed"))
-            or stored_raw is not None
-        )
         effective_scope: ScopeContract | None = None
         if stored_raw is not None:
             if not isinstance(stored_raw, dict):
@@ -203,6 +248,23 @@ class Dispatcher:
             effective_scope = parent_scope
 
         if effective_scope is not None:
+            if is_scope_governed:
+                wo_contract_sha = work_order.get("scope_contract_sha256")
+                expected_contract_sha = effective_scope.compute_hash()
+                if not wo_contract_sha or wo_contract_sha != expected_contract_sha:
+                    self.store.record_audit(
+                        run_id,
+                        "DISPATCH_DENIED_SCOPE_CONTRACT_MISMATCH",
+                        "dispatcher",
+                        {
+                            "work_order_id": wo_id,
+                            "work_order_scope_contract_sha256": wo_contract_sha,
+                            "expected_scope_contract_sha256": expected_contract_sha,
+                        },
+                    )
+                    raise DispatchDeniedError(
+                        "Work order scope_contract_sha256 does not match the persisted frozen ScopeContract."
+                    )
             violations = verify_work_order_against_scope(work_order, effective_scope)
             if violations:
                 self.store.record_audit(

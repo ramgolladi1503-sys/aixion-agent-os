@@ -22,9 +22,31 @@ def sha256_json(data: Any) -> str:
     return hashlib.sha256(canonical_json(data).encode("utf-8")).hexdigest()
 
 
-def compute_work_order_payload_sha256(work_order: dict[str, Any]) -> str:
-    """Authoritative canonical SHA-256 over immutable CorrectiveWorkOrder fields."""
-    core = {
+WORK_ORDER_HASH_VERSION_V1 = "v1"
+WORK_ORDER_HASH_VERSION_V2 = "v2"
+SUPPORTED_WORK_ORDER_HASH_VERSIONS = frozenset({
+    WORK_ORDER_HASH_VERSION_V1,
+    WORK_ORDER_HASH_VERSION_V2,
+})
+
+
+def compute_work_order_payload_sha256(
+    work_order: dict[str, Any],
+    *,
+    version: str | None = None,
+) -> str:
+    """Authoritative canonical SHA-256 over immutable CorrectiveWorkOrder fields.
+
+    - ``v1`` (legacy compatibility): original 11 immutable payload fields.
+    - ``v2`` (scope-governed): binds ``payload_hash_version``, ``phase``,
+      ``active_gate``, ``budget``, and ``scope_contract_sha256`` in addition to v1 fields.
+    """
+    raw_ver = version if version is not None else work_order.get("payload_hash_version")
+    ver = WORK_ORDER_HASH_VERSION_V1 if raw_ver is None else str(raw_ver)
+    if ver not in SUPPORTED_WORK_ORDER_HASH_VERSIONS:
+        raise ValueError(f"Unsupported work order payload_hash_version: {ver!r}")
+
+    core: dict[str, Any] = {
         "work_order_id": work_order.get("work_order_id"),
         "run_id": work_order.get("run_id"),
         "project": work_order.get("project"),
@@ -37,6 +59,14 @@ def compute_work_order_payload_sha256(work_order: dict[str, Any]) -> str:
         "risk_level": work_order.get("risk_level"),
         "required_permissions": sorted(work_order.get("required_permissions", [])),
     }
+    if ver == WORK_ORDER_HASH_VERSION_V2:
+        core.update({
+            "payload_hash_version": WORK_ORDER_HASH_VERSION_V2,
+            "phase": work_order.get("phase"),
+            "active_gate": work_order.get("active_gate"),
+            "budget": work_order.get("budget"),
+            "scope_contract_sha256": work_order.get("scope_contract_sha256"),
+        })
     return sha256_json(core)
 
 

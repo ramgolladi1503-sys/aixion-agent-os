@@ -561,6 +561,209 @@ class TestScopeHarnessV1(unittest.TestCase):
             viols = verify_work_order_against_scope(wo, p)
             self.assertTrue(any("Directory or glob" in v for v in viols))
 
+    def _make_v2_fixture(self, repo: Path, run_id: str, wo_id: str, *, contract: ScopeContract | None = None):
+        c = contract or _base_contract(repo, exact_files=["docs/a.md"], allow_extra_files=False)
+        store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps", telemetry_file=repo / "tel.jsonl")
+        wo = {
+            "work_order_id": wo_id,
+            "run_id": run_id,
+            "project": "aixion-agent-os",
+            "project_name": "aixion-agent-os",
+            "checkpoint_sha": "d91d46b7df2495391bfcef66445c3dd676e0adb0",
+            "objective_ref": "APPROVAL_INTEGRITY_V2",
+            "defects": [],
+            "allowed_paths": ["docs/a.md"],
+            "prohibited_paths": list(c.forbidden_paths),
+            "acceptance_checks": ["exact_file_only"],
+            "risk_level": "LOW",
+            "required_permissions": ["write_scoped_docs"],
+            "phase": c.phase,
+            "active_gate": c.active_gate,
+            "budget": {"max_transitions": 5, "max_retries": 1},
+            "scope_contract_sha256": c.contract_sha256,
+            "payload_hash_version": "v2",
+            "status": "PROPOSED",
+            "created_at": "2026-12-21T00:00:00+00:00",
+        }
+        wo["payload_sha256"] = compute_work_order_payload_sha256(wo)
+        rec = SupervisorRunRecord(
+            run_id=run_id,
+            agent_id="AIX-SUPERVISOR-001",
+            project_name="aixion-agent-os",
+            repo_path=str(repo),
+            profile_id="scope-harness",
+            state=SupervisorState.AWAIT_APPROVAL,
+            outcome_status=TaskOutcomeStatus.PROPOSED,
+            budget=ResourceBudget(),
+            started_at="2026-12-21T00:00:00+00:00",
+            updated_at="2026-12-21T00:00:00+00:00",
+            objective={"scope_governed": True, "scope_contract": c.to_dict()},
+            work_order=wo,
+        )
+        store.save_run(rec)
+        store.record_approval(
+            ApprovalDecision(f"APR-{wo_id}", run_id, wo_id, wo["payload_sha256"], "approve", "founder", "ok")
+        )
+        disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+        return c, store, disp, wo
+
+    def test_sh_t30_v2_approval_authorizes_exact_work_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            c, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-30", "WO-V2-30")
+            receipt = disp.dispatch("SUP-V2-30", wo)
+            self.assertEqual(receipt.status, "DISPATCHED")
+            self.assertEqual(receipt.payload_sha256, wo["payload_sha256"])
+            self.assertTrue((repo / "outbox" / "WO-V2-30.json").exists())
+            events = [e["event_type"] for e in store.get_audit_events("SUP-V2-30")]
+            self.assertIn("DISPATCH_EXECUTED", events)
+            self.assertNotIn("LEGACY_UNSCOPED_DISPATCH", events)
+
+    def test_sh_t31_v2_changing_phase_after_approval_invalidates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-31", "WO-V2-31")
+            tampered = dict(wo)
+            tampered["phase"] = "IMPLEMENT"  # keep stale payload_sha256
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-V2-31", tampered)
+            self.assertFalse((repo / "outbox" / "WO-V2-31.json").exists())
+            self.assertIn("DISPATCH_DENIED_TAMPERED_PAYLOAD", [e["event_type"] for e in store.get_audit_events("SUP-V2-31")])
+
+    def test_sh_t32_v2_changing_active_gate_after_approval_invalidates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-32", "WO-V2-32")
+            tampered = dict(wo)
+            tampered["active_gate"] = "B02"
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-V2-32", tampered)
+            self.assertFalse((repo / "outbox" / "WO-V2-32.json").exists())
+            self.assertIn("DISPATCH_DENIED_TAMPERED_PAYLOAD", [e["event_type"] for e in store.get_audit_events("SUP-V2-32")])
+
+    def test_sh_t33_v2_changing_budget_after_approval_invalidates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-33", "WO-V2-33")
+            tampered = dict(wo)
+            tampered["budget"] = {"max_transitions": 9, "max_retries": 1}  # within contract limit (10), still must invalidate!
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-V2-33", tampered)
+            self.assertFalse((repo / "outbox" / "WO-V2-33.json").exists())
+            self.assertIn("DISPATCH_DENIED_TAMPERED_PAYLOAD", [e["event_type"] for e in store.get_audit_events("SUP-V2-33")])
+
+    def test_sh_t34_v2_changing_scope_contract_identity_invalidates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-34", "WO-V2-34")
+            # Case A: mutate scope_contract_sha256 without recomputing payload_sha256
+            tampered = dict(wo)
+            tampered["scope_contract_sha256"] = "0" * 64
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-V2-34", tampered)
+            self.assertFalse((repo / "outbox" / "WO-V2-34.json").exists())
+            # Case B: validly re-hash & re-approve against a wrong contract identity
+            other_c = _base_contract(repo, contract_id="SC-OTHER", exact_files=["docs/a.md"], allow_extra_files=False)
+            wo2 = dict(wo)
+            wo2["work_order_id"] = "WO-V2-34B"
+            wo2["scope_contract_sha256"] = other_c.contract_sha256
+            wo2["payload_sha256"] = compute_work_order_payload_sha256(wo2)
+            rec2 = store.load_run("SUP-V2-34")
+            rec2.work_order = wo2
+            store.save_run(rec2)
+            store.record_approval(
+                ApprovalDecision("APR-WO-V2-34B", "SUP-V2-34", "WO-V2-34B", wo2["payload_sha256"], "approve", "founder", "ok")
+            )
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-V2-34", wo2)
+            self.assertFalse((repo / "outbox" / "WO-V2-34B.json").exists())
+            events = [e["event_type"] for e in store.get_audit_events("SUP-V2-34")]
+            self.assertIn("DISPATCH_DENIED_SCOPE_CONTRACT_MISMATCH", events)
+
+    def test_sh_t35_missing_v1_or_unknown_hash_version_fails_closed_for_governed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            c, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-35", "WO-V2-35")
+            for bad_ver in (None, "v1", "v99"):
+                cand = dict(wo)
+                cand["work_order_id"] = f"WO-V2-35-{bad_ver}"
+                if bad_ver is None:
+                    cand.pop("payload_hash_version", None)
+                else:
+                    cand["payload_hash_version"] = bad_ver
+                cand["payload_sha256"] = compute_work_order_payload_sha256(
+                    cand, version="v1" if bad_ver in (None, "v1") else "v2"
+                )
+                with self.assertRaises(DispatchDeniedError):
+                    disp.dispatch("SUP-V2-35", cand)
+                self.assertFalse((repo / "outbox" / f"{cand['work_order_id']}.json").exists())
+            events = [e["event_type"] for e in store.get_audit_events("SUP-V2-35")]
+            self.assertEqual(events.count("DISPATCH_DENIED_INVALID_HASH_VERSION"), 3)
+
+    def test_sh_t36_legacy_v1_retained_without_bypassing_governed_requirements(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            store = SupervisorStore(db_path=repo / "s.db", snapshot_dir=repo / "snaps", telemetry_file=repo / "tel.jsonl")
+            wo = {
+                "work_order_id": "WO-LEG-36",
+                "run_id": "SUP-LEG-36",
+                "project": "aixion-agent-os",
+                "project_name": "aixion-agent-os",
+                "checkpoint_sha": "d91d46b7df2495391bfcef66445c3dd676e0adb0",
+                "objective_ref": "LEGACY",
+                "defects": [],
+                "allowed_paths": ["docs/a.md"],
+                "prohibited_paths": [],
+                "acceptance_checks": [],
+                "risk_level": "LOW",
+                "required_permissions": [],
+                "status": "PROPOSED",
+                "created_at": "2026-12-21T00:00:00+00:00",
+            }
+            wo["payload_sha256"] = compute_work_order_payload_sha256(wo)  # v1 default
+            rec = SupervisorRunRecord(
+                run_id="SUP-LEG-36",
+                agent_id="AIX-SUPERVISOR-001",
+                project_name="aixion-agent-os",
+                repo_path=str(repo),
+                profile_id="legacy",
+                state=SupervisorState.AWAIT_APPROVAL,
+                outcome_status=TaskOutcomeStatus.PROPOSED,
+                budget=ResourceBudget(),
+                started_at="2026-12-21T00:00:00+00:00",
+                updated_at="2026-12-21T00:00:00+00:00",
+                objective={"legacy_mode": True},
+                work_order=wo,
+            )
+            store.save_run(rec)
+            store.record_approval(
+                ApprovalDecision("APR-LEG-36", "SUP-LEG-36", "WO-LEG-36", wo["payload_sha256"], "approve", "founder", "ok")
+            )
+            disp = Dispatcher(store, PolicyGuard(), QueuePacketExecutor(repo / "outbox"))
+            receipt = disp.dispatch("SUP-LEG-36", wo)
+            self.assertEqual(receipt.status, "DISPATCHED")
+            events = [e["event_type"] for e in store.get_audit_events("SUP-LEG-36")]
+            self.assertIn("LEGACY_UNSCOPED_DISPATCH", events)
+
+            # Unknown version on legacy run must still fail closed.
+            bad = dict(wo)
+            bad["payload_hash_version"] = "v99"
+            with self.assertRaises(DispatchDeniedError):
+                disp.dispatch("SUP-LEG-36", bad)
+
+    def test_sh_t37_v2_dispatch_replay_remains_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _, store, disp, wo = self._make_v2_fixture(repo, "SUP-V2-37", "WO-V2-37")
+            first = disp.dispatch("SUP-V2-37", wo)
+            second = disp.dispatch("SUP-V2-37", wo)
+            self.assertEqual(first.status, "DISPATCHED")
+            self.assertEqual(second.status, "REPLAYED_NOOP")
+            self.assertEqual(first.idempotency_key, second.idempotency_key)
+            self.assertEqual(len(list((repo / "outbox").iterdir())), 1)
+            events = [e["event_type"] for e in store.get_audit_events("SUP-V2-37")]
+            self.assertIn("DISPATCH_IDEMPOTENT_NOOP", events)
+
 
 if __name__ == "__main__":
     unittest.main()
